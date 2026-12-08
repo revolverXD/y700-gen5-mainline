@@ -1,0 +1,15 @@
+{
+    "KPackageStructure": "KPackage/GenericQML",
+    "KPlugin": {
+        "Authors": [
+            {
+                "Name": "Y700 Mainline"
+            }
+        ],
+        "Description": "Switch Y700 performance mode between Power Saving, Normal, and Performance",
+        "Icon": "speedometer",
+        "Id": "org.y700.quicksetting.perfmode",
+        "License": "GPL-2.0-or-later",
+        "Name": "Performance"
+    }
+}

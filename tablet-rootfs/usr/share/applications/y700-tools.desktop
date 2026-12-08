@@ -1,0 +1,10 @@
+[Desktop Entry]
+Name=Y700 Tools
+GenericName=Lenovo Legion Y700 Gen 5 Hardware & System Tools
+Comment=Power, Display, Audio, Sound EQ, Hardware, NPU, and Services for Y700 Gen 5
+Exec=/usr/local/bin/y700-tools
+Icon=preferences-system
+Terminal=false
+Type=Application
+Categories=Settings;System;Qt;KDE;
+Keywords=y700;bypass;dsp;eq;npu;refresh;bluetooth;

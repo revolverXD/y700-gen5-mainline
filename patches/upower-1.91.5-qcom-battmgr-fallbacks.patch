@@ -1,0 +1,63 @@
+From: Y700 Gen 5 Mainline Port <y700@local>
+Subject: [PATCH] linux/battery: fall back to charge_counter & current_now on qcom_battmgr
+
+Qualcomm PMIC GLINK (qcom_battmgr) on SM8850 / Lenovo Legion Y700 Gen 5
+returns -ENODATA for charge_full and charge_full_design, and 0 for
+power_now, while providing valid charge_counter (uAh), capacity (%),
+state_of_health (%), current_now (uA), and voltage_now (uV).
+
+When energy_full and charge_full are unavailable:
+- Fall back to UP_BATTERY_UNIT_CHARGE if charge_counter is available,
+  deriving energy.full from charge_counter / (capacity / 100) and
+  energy.design from energy.full / (state_of_health / 100).
+- In UP_BATTERY_UNIT_CHARGE, fall back to charge_counter when charge_now
+  is absent/zero.
+- In UP_BATTERY_UNIT_ENERGY, fall back to |current_now| * voltage when
+  power_now is 0 and current_now is non-zero.
+
+---
+--- a/src/linux/up-device-supply-battery.c
++++ b/src/linux/up-device-supply-battery.c
+@@ -440,6 +440,21 @@
+ 		info.units = UP_BATTERY_UNIT_CHARGE;
+ 		info.energy.full = g_udev_device_get_sysfs_attr_as_double_uncached (native, "charge_full") / 1000000.0;
+ 		info.energy.design = g_udev_device_get_sysfs_attr_as_double_uncached (native, "charge_full_design") / 1000000.0;
++	} else if (g_udev_device_has_sysfs_attr (native, "charge_counter")) {
++		gdouble charge_counter = fabs (g_udev_device_get_sysfs_attr_as_double_uncached (native, "charge_counter") / 1000000.0);
++		gdouble cap = g_udev_device_get_sysfs_attr_as_double_uncached (native, "capacity");
++		gdouble soh = g_udev_device_get_sysfs_attr_as_double_uncached (native, "state_of_health");
++		info.units = UP_BATTERY_UNIT_CHARGE;
++		if (charge_counter > 0.01 && cap >= 1.0 && cap <= 100.0) {
++			info.energy.full = charge_counter * 100.0 / cap;
++			if (soh >= 1.0 && soh <= 100.0)
++				info.energy.design = info.energy.full * 100.0 / soh;
++			else
++				info.energy.design = info.energy.full;
++		} else {
++			info.energy.full = 0.0;
++			info.energy.design = 0.0;
++		}
+ 	} else {
+ 		g_info ("energy_full and charge_full are not found, set energy_full to 0.0");
+ 		info.units = UP_BATTERY_UNIT_ENERGY;
+@@ -506,6 +521,8 @@
+ 		 */
+ 		values.energy.rate = fabs (g_udev_device_get_sysfs_attr_as_double_uncached (native, "current_now") / 1000000.0);
+ 		values.energy.cur = fabs (g_udev_device_get_sysfs_attr_as_double_uncached (native, "charge_now") / 1000000.0);
++		if (values.energy.cur < 0.01 && g_udev_device_has_sysfs_attr (native, "charge_counter"))
++			values.energy.cur = fabs (g_udev_device_get_sysfs_attr_as_double_uncached (native, "charge_counter") / 1000000.0);
+ 		break;
+ 	case UP_BATTERY_UNIT_ENERGY:
+ 		values.energy.rate = fabs (g_udev_device_get_sysfs_attr_as_double_uncached (native, "power_now") / 1000000.0);
+@@ -513,6 +530,11 @@
+ 		if (values.energy.cur < 0.01)
+ 			values.energy.cur = g_udev_device_get_sysfs_attr_as_double_uncached (native, "energy_avg") / 1000000.0;
+ 
++		if (values.energy.rate < 0.001 && values.voltage > 1.0 && g_udev_device_has_sysfs_attr (native, "current_now")) {
++			gdouble cur_a = fabs (g_udev_device_get_sysfs_attr_as_double_uncached (native, "current_now") / 1000000.0);
++			if (cur_a > 0.001)
++				values.energy.rate = cur_a * values.voltage;
++		}
+ 		/* Legacy case: If we have energy units but no power_now, then current_now is in uW. */
+ 		if (values.energy.rate < 0)
+ 			values.energy.rate = fabs (g_udev_device_get_sysfs_attr_as_double_uncached (native, "current_now") / 1000000.0);

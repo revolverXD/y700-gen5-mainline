@@ -1,0 +1,16 @@
+[Unit]
+Description=Y700 Local LLM Server on Qualcomm Hexagon NPU (HTP0)
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h
+EnvironmentFile=-%h/.config/y700/llm-server.env
+ExecStart=/bin/sh -c 'mkdir -p "$HOME/.local/state/y700" && exec /usr/local/bin/y700-llm serve >> "$HOME/.local/state/y700/llm-server.log" 2>&1'
+KillSignal=SIGTERM
+TimeoutStopSec=10
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target

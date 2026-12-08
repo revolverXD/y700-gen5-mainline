@@ -1,0 +1,39 @@
+// Allow wheel group users to control Y700 hardware & sensor services and non-destructive Open Device Helper actions without password prompts.
+polkit.addRule(function(action, subject) {
+    if (!subject.isInGroup("wheel")) {
+        return;
+    }
+
+    if (action.id === "org.freedesktop.systemd1.manage-units") {
+        var unit = action.lookup("unit");
+        var verb = action.lookup("verb");
+        var allowedUnits = [
+            "hexagonrpcd.service",
+            "cdsprpcd.service",
+            "iio-sensor-proxy.service",
+            "droidloomd.service",
+            "tb323fu-zram.service",
+            "y700-zram.service"
+        ];
+        var allowedVerbs = ["start", "stop", "restart"];
+        if (allowedUnits.indexOf(unit) !== -1 && allowedVerbs.indexOf(verb) !== -1) {
+            return polkit.Result.YES;
+        }
+    }
+
+    var allowedOdh = [
+        "io.github.joonhoekim.opendevicehelper.charge-limit",
+        "io.github.joonhoekim.opendevicehelper.torch",
+        "io.github.joonhoekim.opendevicehelper.led-ring",
+        "io.github.joonhoekim.opendevicehelper.refresh",
+        "io.github.joonhoekim.opendevicehelper.gpu",
+        "io.github.joonhoekim.opendevicehelper.thermal",
+        "io.github.joonhoekim.opendevicehelper.thermal-performance",
+        "io.github.joonhoekim.opendevicehelper.haptics",
+        "io.github.joonhoekim.opendevicehelper.memory",
+        "io.github.joonhoekim.opendevicehelper.usb-wake"
+    ];
+    if (allowedOdh.indexOf(action.id) !== -1) {
+        return polkit.Result.YES;
+    }
+});

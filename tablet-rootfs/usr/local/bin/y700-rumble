@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Trigger Y700 Gen 5 dual haptics test via tb323fu-ctl.
+set -euo pipefail
+exec tb323fu-ctl haptics test both

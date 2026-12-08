@@ -1,0 +1,14 @@
+[Unit]
+Description=Server for FastRPC remote procedure calls from Qualcomm ADSP (sensorspd)
+After=tb323fu-dsp.service tb323fu-sensors-tree.service
+Wants=tb323fu-dsp.service tb323fu-sensors-tree.service
+
+[Service]
+Environment=hexagonrpcd_device=/dev/fastrpc-adsp-secure
+Environment=hexagonrpcd_fw_dir=/var/lib/tb323fu/sensors
+ExecStart=/usr/local/bin/hexagonrpcd -f ${hexagonrpcd_device} -d adsp -R ${hexagonrpcd_fw_dir} -s
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

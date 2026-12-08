@@ -1,0 +1,9 @@
+[Unit]
+Description=Y700 Bluetooth Send Audio to PC mode (A2DP Source-only)
+After=pipewire.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/y700-bt-audio-send start
+ExecStop=/usr/local/bin/y700-bt-audio-send stop

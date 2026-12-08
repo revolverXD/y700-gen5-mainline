@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# Launch Y700 Tools in Plasma Mobile Settings / System Settings, optionally selecting a tab.
+set -euo pipefail
+
+TAB=""
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --tab)
+            TAB="${2:?--tab requires bypass, a2dp, auracast, npu, or sound}"
+            shift 2
+            ;;
+        *)
+            shift
+            ;;
+    esac
+done
+
+HINT_FILE="${XDG_RUNTIME_DIR:-/tmp}/y700-tools-tab"
+if [[ -n "$TAB" ]]; then
+    printf '%s\n' "$TAB" > "$HINT_FILE"
+else
+    rm -f "$HINT_FILE"
+fi
+
+if command -v kcmshell6 >/dev/null 2>&1; then
+    exec kcmshell6 kcm_y700tools
+else
+    exec plasma-open-settings kcm_y700tools
+fi

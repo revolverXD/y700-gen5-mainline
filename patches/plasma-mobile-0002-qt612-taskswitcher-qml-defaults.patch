@@ -1,0 +1,56 @@
+From: Y700 Gen 5 Mainline Port <y700@local>
+Subject: [PATCH] mobiletaskswitcher: avoid QML default parameters with type annotations for Qt 6.12
+
+Qt 6.12's QML parser rejects functions that combine type annotations with
+default parameter values ("Type annotations on default parameters are not
+supported"), causing KWin to fail loading the mobiletaskswitcher effect
+(breaking the bottom slide-up gesture).
+
+Move default parameter initialization into the function bodies in
+TaskList.qml and TaskSwitcherHelpers.qml.
+
+---
+diff --git a/kwin/mobiletaskswitcher/qml/TaskList.qml b/kwin/mobiletaskswitcher/qml/TaskList.qml
+--- a/kwin/mobiletaskswitcher/qml/TaskList.qml
++++ b/kwin/mobiletaskswitcher/qml/TaskList.qml
+@@ -103,7 +103,8 @@
+     // dynamic task offset animation duration based off of the touch position and task scale
+-    function dynamicDuration(left = true): int {
++    function dynamicDuration(left) {
++        if (left === undefined) left = true;
+         // if the close animation is running, use the standard long duration time for consistency
+         let duration = Kirigami.Units.longDuration * 1.75
+         if (!taskSwitcherHelpers.closeAnim.running && taskSwitcherHelpers.notHomeScreenState && taskSwitcherHelpers.gestureState != TaskSwitcherHelpers.GestureStates.HorizontalSwipe && !taskSwitcherHelpers.isInTaskScrubMode) {
+@@ -126,7 +127,11 @@
+     // set the task offset value with an animation unless specified otherwise
+-    function setTaskOffsetValue(value: int, immediately = false, taskEasing = ((taskSwitcherHelpers.notHomeScreenState || (value != 0)) && (baseTaskOffset != taskSwitcherHelpers.taskOffsetValue)) ? Easing.InOutQuart : Easing.OutQuart): void {
++    function setTaskOffsetValue(value, immediately, taskEasing) {
++        if (immediately === undefined) immediately = false;
++        if (taskEasing === undefined) {
++            taskEasing = ((taskSwitcherHelpers.notHomeScreenState || (value != 0)) && (baseTaskOffset != taskSwitcherHelpers.taskOffsetValue)) ? Easing.InOutQuart : Easing.OutQuart;
++        }
+         if (baseTaskOffset == value && immediately) {
+             baseTaskOffset = value + 1;
+         }
+diff --git a/kwin/mobiletaskswitcher/qml/TaskSwitcherHelpers.qml b/kwin/mobiletaskswitcher/qml/TaskSwitcherHelpers.qml
+--- a/kwin/mobiletaskswitcher/qml/TaskSwitcherHelpers.qml
++++ b/kwin/mobiletaskswitcher/qml/TaskSwitcherHelpers.qml
+@@ -232,7 +232,9 @@
+     }
+ 
+-    function openApp(index: int, duration = Kirigami.Units.shortDuration, horizontalEasing = Easing.OutBack): void {
++    function openApp(index, duration, horizontalEasing) {
++        if (duration === undefined) duration = Kirigami.Units.shortDuration;
++        if (horizontalEasing === undefined) horizontalEasing = Easing.OutBack;
+         // cancel any opening animations ongoing
+         openAnim.stop();
+         cancelAnimations();
+@@ -253,7 +255,9 @@
+     // go to the task index, animated
+-    function animateGoToTaskIndex(index: int, duration = Kirigami.Units.longDuration * 2, easing = Easing.OutExpo): void {
++    function animateGoToTaskIndex(index, duration, easing) {
++        if (duration === undefined) duration = Kirigami.Units.longDuration * 2;
++        if (easing === undefined) easing = Easing.OutExpo;
+         xAnimDuration = duration;
+         xAnimEasingType = easing;
+         xAnim.to = xPositionFromTaskIndex(index) - (gestureState == TaskSwitcherHelpers.GestureStates.HorizontalSwipe && !state.gestureInProgress && notHomeScreenState ? taskSpacing / 2 : 0);

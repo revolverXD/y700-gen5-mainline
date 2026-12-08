@@ -1,0 +1,199 @@
+#!/usr/bin/env python3
+"""Auto-swap PipeWire speaker L/R channels on screen rotation for Y700 Gen 5.
+
+Watches display rotation via iio-sensor-proxy orientation events and compositor
+output config files (kwinoutputconfig.json on Plasma), queries the actual active
+DSI-1 rotation via `kscreen-doctor -o` (respecting rotation-lock), and cross-links
+`effect_output.speakers:output_FL/FR` -> `alsa_output.platform-sound.HiFi__Speaker__sink:playback_FL/FR`
+via `pw-link`.
+"""
+
+import os
+import re
+import signal
+import subprocess
+import sys
+from gi.repository import Gio, GLib
+
+SRC_NODE = "effect_output.speakers"
+DST_NODE = "alsa_output.platform-sound.HiFi__Speaker__sink"
+SENSOR_BUS = "net.hadess.SensorProxy"
+SENSOR_PATH = "/net/hadess/SensorProxy"
+SENSOR_IFACE = "net.hadess.SensorProxy"
+
+# Native panel is 1904x3040 portrait:
+#   Rotation 1 = 0 deg (portrait), 2 = 90 deg CCW (landscape),
+#   4 = 180 deg (inverted portrait), 8 = 270 deg CCW (inverted landscape).
+SWAP_ROTATIONS = {1, 2}
+
+
+def get_dsi_rotation() -> int | None:
+    try:
+        out = subprocess.check_output(
+            ["kscreen-doctor", "-o"],
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=5,
+        )
+    except (OSError, subprocess.SubprocessError) as e:
+        print(f"y700-speaker-rotate: kscreen-doctor failed: {e}", file=sys.stderr, flush=True)
+        return None
+
+    in_dsi = False
+    for line in out.splitlines():
+        clean = re.sub(r"\x1b\[[0-9;]*m", "", line)
+        if clean.startswith("Output:"):
+            in_dsi = "DSI-1" in clean
+        elif in_dsi:
+            m = re.search(r"Rotation:\s*(\d+)", clean)
+            if m:
+                return int(m.group(1))
+    return None
+
+
+def get_current_channel_map() -> list[str] | None:
+    try:
+        out = subprocess.check_output(
+            ["pw-link", "-l"],
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=5,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+    fl_target = None
+    fr_target = None
+    cur_src = None
+    for line in out.splitlines():
+        if not line.startswith(" "):
+            cur_src = line.strip()
+        elif "|->" in line and cur_src:
+            dst = line.split("|->", 1)[1].strip()
+            if cur_src == f"{SRC_NODE}:output_FL" and dst.startswith(f"{DST_NODE}:"):
+                fl_target = dst.split(":", 1)[1]
+            elif cur_src == f"{SRC_NODE}:output_FR" and dst.startswith(f"{DST_NODE}:"):
+                fr_target = dst.split(":", 1)[1]
+
+    if fl_target == "playback_FR" and fr_target == "playback_FL":
+        return ["FR", "FL"]
+    if fl_target == "playback_FL" and fr_target == "playback_FR":
+        return ["FL", "FR"]
+    return None
+
+
+def apply_channel_map(channels: list[str]) -> bool:
+    swapped = (channels == ["FR", "FL"])
+    pairs_to_del = [
+        (f"{SRC_NODE}:output_FL", f"{DST_NODE}:playback_FL"),
+        (f"{SRC_NODE}:output_FR", f"{DST_NODE}:playback_FR"),
+        (f"{SRC_NODE}:output_FL", f"{DST_NODE}:playback_FR"),
+        (f"{SRC_NODE}:output_FR", f"{DST_NODE}:playback_FL"),
+    ]
+    pairs_to_add = (
+        [
+            (f"{SRC_NODE}:output_FL", f"{DST_NODE}:playback_FR"),
+            (f"{SRC_NODE}:output_FR", f"{DST_NODE}:playback_FL"),
+        ]
+        if swapped
+        else [
+            (f"{SRC_NODE}:output_FL", f"{DST_NODE}:playback_FL"),
+            (f"{SRC_NODE}:output_FR", f"{DST_NODE}:playback_FR"),
+        ]
+    )
+    for src, dst in pairs_to_del:
+        subprocess.run(["pw-link", "-d", src, dst], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
+    for src, dst in pairs_to_add:
+        r = subprocess.run(["pw-link", src, dst], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, timeout=5)
+        if r.returncode != 0:
+            print(f"y700-speaker-rotate: pw-link {src} -> {dst} failed: {r.stderr.strip()}", file=sys.stderr, flush=True)
+            return False
+    return True
+
+
+class SpeakerRotator:
+    def __init__(self, loop: GLib.MainLoop):
+        self.loop = loop
+        self.pending_id = 0
+        self.sys_bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
+
+        self.sys_bus.signal_subscribe(
+            SENSOR_BUS,
+            "org.freedesktop.DBus.Properties",
+            "PropertiesChanged",
+            SENSOR_PATH,
+            None,
+            Gio.DBusSignalFlags.NONE,
+            self._on_sensor_props,
+        )
+
+        self.monitors = []
+        for rel in ("~/.config/kwinoutputconfig.json",):
+            cfg_file = Gio.File.new_for_path(os.path.expanduser(rel))
+            try:
+                mon = cfg_file.monitor_file(Gio.FileMonitorFlags.NONE, None)
+                mon.connect("changed", self._on_file_changed)
+                self.monitors.append((cfg_file, mon))
+            except GLib.Error as e:
+                print(f"y700-speaker-rotate: file monitor warning ({rel}): {e}", file=sys.stderr, flush=True)
+
+        self._schedule_sync(1000)
+
+    def _on_sensor_props(self, _conn, _sender, _path, _iface, _sig, params):
+        iface, changed, _inv = params.unpack()
+        if iface == SENSOR_IFACE and "AccelerometerOrientation" in changed:
+            self._schedule_sync(450)
+
+    def _on_file_changed(self, _mon, _f1, _f2, event):
+        if event in (
+            Gio.FileMonitorEvent.CHANGED,
+            Gio.FileMonitorEvent.CHANGES_DONE_HINT,
+            Gio.FileMonitorEvent.CREATED,
+            Gio.FileMonitorEvent.MOVED_IN,
+        ):
+            self._schedule_sync(300)
+
+    def _schedule_sync(self, delay_ms: int):
+        if self.pending_id:
+            GLib.source_remove(self.pending_id)
+        self.pending_id = GLib.timeout_add(delay_ms, self._do_sync)
+
+    def _do_sync(self) -> bool:
+        self.pending_id = 0
+        rot = get_dsi_rotation()
+        if rot is None:
+            return False
+
+        cur_map = get_current_channel_map()
+        desired = ["FR", "FL"] if rot in SWAP_ROTATIONS else ["FL", "FR"]
+        if cur_map != desired:
+            if apply_channel_map(desired):
+                print(f"y700-speaker-rotate: rotation={rot} -> channelMap={desired}", flush=True)
+        return False
+
+    def stop(self):
+        if self.pending_id:
+            GLib.source_remove(self.pending_id)
+            self.pending_id = 0
+        apply_channel_map(["FL", "FR"])
+        self.loop.quit()
+
+
+def main():
+    if len(sys.argv) > 1 and sys.argv[1] == "--status":
+        cmap = get_current_channel_map()
+        if cmap:
+            print(f"[{cmap[0]}, {cmap[1]}]")
+        else:
+            print("[FL, FR]")
+        return
+
+    loop = GLib.MainLoop()
+    app = SpeakerRotator(loop)
+    signal.signal(signal.SIGTERM, lambda *_: app.stop())
+    signal.signal(signal.SIGINT, lambda *_: app.stop())
+    loop.run()
+
+
+if __name__ == "__main__":
+    main()

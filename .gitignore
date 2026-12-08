@@ -1,0 +1,10 @@
+backups/
+tb323fu-linux/
+*.img
+*.bak
+*.bin
+*.fw
+*.mbn
+*.key
+id_ed25519*
+__pycache__/

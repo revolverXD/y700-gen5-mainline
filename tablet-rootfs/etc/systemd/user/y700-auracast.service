@@ -1,0 +1,9 @@
+[Unit]
+Description=Y700 on-demand Auracast (LE Audio BIS) broadcast sink
+After=pipewire.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/y700-auracast start
+ExecStop=/usr/local/bin/y700-auracast stop

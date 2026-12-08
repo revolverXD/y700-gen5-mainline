@@ -1,0 +1,8 @@
+[Desktop Entry]
+Name=Steam
+Comment=Valve's native Linux ARM64 Steam client
+Exec=/usr/local/bin/steam-arm64
+Icon=/usr/share/icons/Papirus/48x48/apps/com.valvesoftware.Steam.svg
+Terminal=false
+Type=Application
+Categories=Game;

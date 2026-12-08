@@ -1,0 +1,2 @@
+# Allow fastrpc group (cdsprpcd and desktop user) to access CDSP FastRPC nodes for Hexagon HTP NPU
+SUBSYSTEM=="misc", KERNEL=="fastrpc-cdsp*", GROUP="fastrpc", MODE="0660"

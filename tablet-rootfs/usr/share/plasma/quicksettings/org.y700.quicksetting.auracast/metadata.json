@@ -1,0 +1,15 @@
+{
+    "KPackageStructure": "KPackage/GenericQML",
+    "KPlugin": {
+        "Authors": [
+            {
+                "Name": "Y700 Mainline"
+            }
+        ],
+        "Description": "Toggle Bluetooth LE Audio Auracast broadcast sink",
+        "Icon": "network-bluetooth",
+        "Id": "org.y700.quicksetting.auracast",
+        "License": "GPL",
+        "Name": "Auracast"
+    }
+}

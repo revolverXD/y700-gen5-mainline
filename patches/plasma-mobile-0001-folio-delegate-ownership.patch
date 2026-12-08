@@ -1,0 +1,172 @@
+From: U880 Mainline Port <u880@local>
+Subject: [PATCH] folio: prevent QML GC and deleteLater() from freeing std::make_shared QObjects
+
+FolioDelegate, FolioPageDelegate, FolioApplication, FolioApplicationFolder,
+and FolioWidget are QObject subclasses allocated via std::make_shared<T>().
+The QObject lives at offset +0x10 inside std::_Sp_counted_ptr_inplace<T>.
+
+When exposed to QML without a QObject parent or explicit CppOwnership, QML GC
+schedules QEvent::DeferredDelete, calling delete this / free() on the interior
++0x10 pointer while use_count is still 1, causing glibc to abort with:
+  double free or corruption (out)
+
+Several call sites in FolioPageDelegate::fromJson() and FavouritesModel also
+explicitly call deleteLater() on std::shared_ptr<FolioDelegate> instances, and
+PageModel::moveAndResizeWidgetDelegate() passes m_homeScreen as QObject parent
+to a std::make_shared<FolioDelegate>.
+
+Mark all std::make_shared Folio QObjects with QJSEngine::CppOwnership and
+remove the invalid deleteLater() / parent ownership calls.
+
+---
+diff --git a/containments/homescreens/folio/favouritesmodel.cpp b/containments/homescreens/folio/favouritesmodel.cpp
+index b42a5f8..25a56bf 100644
+--- a/containments/homescreens/folio/favouritesmodel.cpp
++++ b/containments/homescreens/folio/favouritesmodel.cpp
+@@ -205,7 +205,6 @@ void FavouritesModel::replaceGhostEntry(FolioDelegate::Ptr delegate)
+ {
+     for (int i = 0; i < m_delegates.size(); i++) {
+         if (m_delegates[i].delegate->type() == FolioDelegate::None) {
+-            m_delegates[i].delegate->deleteLater();
+             m_delegates[i].delegate = delegate;
+ 
+             Q_EMIT dataChanged(createIndex(i, 0), createIndex(i, 0), {DelegateRole});
+@@ -218,11 +217,7 @@ void FavouritesModel::deleteGhostEntry()
+ {
+     for (int i = 0; i < m_delegates.size(); i++) {
+         if (m_delegates[i].delegate->type() == FolioDelegate::None) {
+-            auto ghostEntry = m_delegates[i].delegate;
+             removeEntry(i);
+-
+-            // ensure ghost entry is deleted
+-            ghostEntry->deleteLater();
+         }
+     }
+ }
+diff --git a/containments/homescreens/folio/folioapplication.cpp b/containments/homescreens/folio/folioapplication.cpp
+index 952142c..7a45378 100644
+--- a/containments/homescreens/folio/folioapplication.cpp
++++ b/containments/homescreens/folio/folioapplication.cpp
+@@ -4,6 +4,7 @@
+ #include "folioapplication.h"
+ #include "windowlistener.h"
+ 
++#include <QJSEngine>
+ #include <QQuickWindow>
+ #include <QFileInfo>
+ #include <QUrl>
+@@ -33,6 +34,7 @@ FolioApplication::FolioApplication(KService::Ptr service, const QStringList &cat
+ , m_categories{categories}
+ , m_service{service}
+ {
++    QJSEngine::setObjectOwnership(this, QJSEngine::CppOwnership);
+     if (service && !service->property<QString>(QStringLiteral("X-KDE-PlasmaMobileName")).isEmpty()) {
+         m_name = service->property<QString>(QStringLiteral("X-KDE-PlasmaMobileName"));
+     }
+diff --git a/containments/homescreens/folio/folioapplicationfolder.cpp b/containments/homescreens/folio/folioapplicationfolder.cpp
+index 321ad2d..1c36a86 100644
+--- a/containments/homescreens/folio/folioapplicationfolder.cpp
++++ b/containments/homescreens/folio/folioapplicationfolder.cpp
+@@ -4,6 +4,7 @@
+ #include "folioapplicationfolder.h"
+ #include "homescreenstate.h"
+ 
++#include <QJSEngine>
+ #include <QJsonArray>
+ #include <algorithm>
+ 
+@@ -13,6 +14,7 @@ FolioApplicationFolder::FolioApplicationFolder(HomeScreen *homeScreen, QString n
+     , m_name{name}
+     , m_applicationFolderModel{new ApplicationFolderModel{this}}
+ {
++    QJSEngine::setObjectOwnership(this, QJSEngine::CppOwnership);
+ }
+ 
+ FolioApplicationFolder::Ptr FolioApplicationFolder::fromJson(QJsonObject &obj, HomeScreen *homeScreen)
+diff --git a/containments/homescreens/folio/foliodelegate.cpp b/containments/homescreens/folio/foliodelegate.cpp
+index 996fc54..114797b 100644
+--- a/containments/homescreens/folio/foliodelegate.cpp
++++ b/containments/homescreens/folio/foliodelegate.cpp
+@@ -4,6 +4,8 @@
+ #include "foliodelegate.h"
+ #include "homescreenstate.h"
+ 
++#include <QJSEngine>
++
+ FolioDelegate::FolioDelegate(QObject *parent)
+     : QObject{parent}
+     , m_type{FolioDelegate::None}
+@@ -11,6 +13,7 @@ FolioDelegate::FolioDelegate(QObject *parent)
+     , m_folder{nullptr}
+     , m_widget{nullptr}
+ {
++    QJSEngine::setObjectOwnership(this, QJSEngine::CppOwnership);
+ }
+ 
+ FolioDelegate::FolioDelegate(FolioApplication::Ptr application, QObject *parent)
+@@ -20,6 +23,7 @@ FolioDelegate::FolioDelegate(FolioApplication::Ptr application, QObject *parent)
+     , m_folder{nullptr}
+     , m_widget{nullptr}
+ {
++    QJSEngine::setObjectOwnership(this, QJSEngine::CppOwnership);
+ }
+ 
+ FolioDelegate::FolioDelegate(FolioApplicationFolder::Ptr folder, QObject *parent)
+@@ -29,6 +33,7 @@ FolioDelegate::FolioDelegate(FolioApplicationFolder::Ptr folder, QObject *parent
+     , m_folder{folder}
+     , m_widget{nullptr}
+ {
++    QJSEngine::setObjectOwnership(this, QJSEngine::CppOwnership);
+ }
+ 
+ FolioDelegate::FolioDelegate(FolioWidget::Ptr widget, QObject *parent)
+@@ -38,6 +43,7 @@ FolioDelegate::FolioDelegate(FolioWidget::Ptr widget, QObject *parent)
+     , m_folder{nullptr}
+     , m_widget{widget}
+ {
++    QJSEngine::setObjectOwnership(this, QJSEngine::CppOwnership);
+ }
+ 
+ FolioDelegate::Ptr FolioDelegate::fromJson(QJsonObject &obj, HomeScreen *homeScreen)
+@@ -249,7 +255,6 @@ FolioPageDelegate::Ptr FolioPageDelegate::fromJson(QJsonObject &obj, HomeScreen
+     int column = getTranslatedTopLeftColumn(homeScreen, realRow, realColumn, fd);
+ 
+     FolioPageDelegate::Ptr delegate = std::make_shared<FolioPageDelegate>(row, column, fd, homeScreen);
+-    fd->deleteLater();
+ 
+     return delegate;
+ }
+diff --git a/containments/homescreens/folio/foliowidget.cpp b/containments/homescreens/folio/foliowidget.cpp
+index 7d909eb..264dc25 100644
+--- a/containments/homescreens/folio/foliowidget.cpp
++++ b/containments/homescreens/folio/foliowidget.cpp
+@@ -5,6 +5,8 @@
+ #include "homescreenstate.h"
+ #include "widgetsmanager.h"
+ 
++#include <QJSEngine>
++
+ FolioWidget::FolioWidget(HomeScreen *homeScreen, int id, int realGridWidth, int realGridHeight, QObject *parent)
+     : QObject{parent}
+     , m_homeScreen{homeScreen}
+@@ -34,6 +36,7 @@ FolioWidget::FolioWidget(HomeScreen *homeScreen, Plasma::Applet *applet, int rea
+ 
+ void FolioWidget::init()
+ {
++    QJSEngine::setObjectOwnership(this, QJSEngine::CppOwnership);
+     connect(m_homeScreen->homeScreenState(), &HomeScreenState::pageOrientationChanged, this, [this]() {
+         Q_EMIT gridWidthChanged();
+         Q_EMIT gridHeightChanged();
+diff --git a/containments/homescreens/folio/pagemodel.cpp b/containments/homescreens/folio/pagemodel.cpp
+index fe6aca8..ddab031 100644
+--- a/containments/homescreens/folio/pagemodel.cpp
++++ b/containments/homescreens/folio/pagemodel.cpp
+@@ -227,7 +227,7 @@ void PageModel::moveAndResizeWidgetDelegate(FolioPageDelegate *delegate, int new
+     // We have to use setGridWidth and setGridHeight since it takes into account the page orientation
+     testWidget->setGridWidth(newGridWidth);
+     testWidget->setGridHeight(newGridHeight);
+-    FolioDelegate::Ptr testDelegate = std::make_shared<FolioDelegate>(testWidget, m_homeScreen);
++    FolioDelegate::Ptr testDelegate = std::make_shared<FolioDelegate>(testWidget);
+ 
+     // testWidget and testDelegate will get cleaned up automatically since are smart pointers
+ 

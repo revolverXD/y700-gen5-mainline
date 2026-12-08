@@ -1,0 +1,15 @@
+{
+    "KPackageStructure": "KPackage/GenericQML",
+    "KPlugin": {
+        "Authors": [
+            {
+                "Name": "Y700 Mainline"
+            }
+        ],
+        "Description": "Toggle hardware battery charge bypass (direct USB power)",
+        "Icon": "battery-good-charging",
+        "Id": "org.y700.quicksetting.chargebypass",
+        "License": "GPL",
+        "Name": "Charge Bypass"
+    }
+}

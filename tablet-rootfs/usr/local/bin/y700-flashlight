@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# Control Y700 Gen 5 rear flashlight LED (white:flash) via tb323fu-ctl or sysfs with persistent brightness memory.
+# Usage: y700-flashlight <get|saved|on|off|toggle|set <0..255>>
+set -euo pipefail
+
+LED="/sys/class/leds/white:flash/brightness"
+MAX_FILE="/sys/class/leds/white:flash/max_brightness"
+STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}"
+SAVED_FILE="$STATE_DIR/y700-flash-brightness"
+
+MAX=255
+[[ -r "$MAX_FILE" ]] && MAX="$(cat "$MAX_FILE")"
+
+get_cur() {
+    [[ -r "$LED" ]] && cat "$LED" || echo "0"
+}
+
+get_saved() {
+    local val=128
+    if [[ -r "$SAVED_FILE" ]]; then
+        val="$(tr -dc '0-9' < "$SAVED_FILE")"
+    fi
+    if [[ -z "$val" || "$val" -lt 1 ]]; then
+        val=128
+    elif [[ "$val" -gt "$MAX" ]]; then
+        val="$MAX"
+    fi
+    echo "$val"
+}
+
+set_val() {
+    local val="${1:-0}"
+    if [[ "$val" -lt 0 ]]; then val=0; fi
+    if [[ "$val" -gt "$MAX" ]]; then val="$MAX"; fi
+    mkdir -p "$STATE_DIR"
+    if [[ "$val" -gt 0 ]]; then
+        echo "$val" > "$SAVED_FILE"
+    fi
+    if [[ -w "$LED" ]]; then
+        echo "$val" > "$LED"
+    elif command -v tb323fu-ctl >/dev/null 2>&1; then
+        if [[ "$val" -eq 0 ]]; then
+            tb323fu-ctl torch off >/dev/null
+        else
+            tb323fu-ctl torch level "$val" >/dev/null
+        fi
+    fi
+    echo "$val"
+}
+
+case "${1:-get}" in
+    get) get_cur ;;
+    saved) get_saved ;;
+    on) set_val "$(get_saved)" ;;
+    off) set_val 0 ;;
+    toggle)
+        if [[ "$(get_cur)" -gt 0 ]]; then set_val 0; else set_val "$(get_saved)"; fi
+        ;;
+    set) set_val "${2:-0}" ;;
+    *)
+        echo "Usage: $0 <get|saved|on|off|toggle|set <0..255>>" >&2
+        exit 2
+        ;;
+esac

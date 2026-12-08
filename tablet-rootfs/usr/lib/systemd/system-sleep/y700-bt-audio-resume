@@ -1,0 +1,15 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Auto-reconnect Y700 Bluetooth Audio Redirect after s2idle wake unless disabled in Y700 Tools.
+case "$1" in
+post)
+    if [ -f /home/david/.config/wireplumber/wireplumber.conf.d/98-y700-bt-audio-send.conf ] &&
+       [ ! -e /home/david/.config/y700/bt-audio-no-resume ]; then
+        (
+            sleep 2
+            su - david -c 'XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus /usr/local/bin/y700-bt-audio-send start --auto' >/dev/null 2>&1
+        ) &
+    fi
+    ;;
+esac
+exit 0

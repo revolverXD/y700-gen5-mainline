@@ -1,0 +1,15 @@
+{
+    "KPlugin": {
+        "Description": "Charge Bypass, Bluetooth Audio Redirect (A2DP), Auracast, Hexagon NPU, and Sound EQ controls",
+        "FormFactors": [
+            "handset",
+            "tablet",
+            "desktop"
+        ],
+        "Icon": "preferences-system",
+        "Name": "Y700 Tools"
+    },
+    "X-KDE-Keywords": "y700,charge,bypass,battery,limit,auracast,a2dp,bluetooth,audio,redirect,npu,hexagon,ai,llm,gemma,cdsp,sound,eq,equalizer,dsp,bass",
+    "X-KDE-System-Settings-Parent-Category": "system-administration",
+    "X-KDE-Weight": 50
+}

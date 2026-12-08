@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# Switch Y700 Gen 5 performance profile between power-saver, balanced, and performance (via tb323fu-ctl).
+# Usage: y700-perf-mode <get|set <power-saver|balanced|performance>|status>
+set -euo pipefail
+
+get_profile() {
+    local val=""
+    val="$(tb323fu-ctl --json gpu 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("Gpu",{}).get("Profile","balanced"))' 2>/dev/null || echo balanced)"
+    case "$val" in
+        power-saver|balanced|performance) printf '%s\n' "$val" ;;
+        *) printf 'balanced\n' ;;
+    esac
+}
+
+set_profile() {
+    local raw="${1:-}"
+    local profile=""
+    case "${raw,,}" in
+        power-saver|powersaver|power-saving|powersaving|saver) profile="power-saver" ;;
+        balanced|normal) profile="balanced" ;;
+        performance|perf) profile="performance" ;;
+        *)
+            echo "Usage: $0 set <power-saver|balanced|performance>" >&2
+            exit 2
+            ;;
+    esac
+    tb323fu-ctl gpu profile "$profile" >/dev/null
+    busctl set-property org.freedesktop.UPower.PowerProfiles \
+        /org/freedesktop/UPower/PowerProfiles \
+        org.freedesktop.UPower.PowerProfiles ActiveProfile s "$profile" 2>/dev/null || true
+    printf '%s\n' "$profile"
+}
+
+case "${1:-get}" in
+    get|status) get_profile ;;
+    set) set_profile "${2:-}" ;;
+    *)
+        echo "Usage: $0 <get|set <power-saver|balanced|performance>|status>" >&2
+        exit 2
+        ;;
+esac

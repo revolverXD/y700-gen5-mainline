@@ -1,0 +1,13 @@
+{
+    "KPlugin": {
+        "Authors": [{ "Name": "Y700 mainline" }],
+        "Description": "Live CPU, Adreno GPU, and RAM usage bars (from /run/y700-sysmon.json)",
+        "Icon": "preferences-system-performance",
+        "Id": "org.y700.gpumon",
+        "License": "GPL-2.0+",
+        "Name": "System Monitor (Y700)",
+        "Version": "2.0"
+    },
+    "KPackageStructure": "Plasma/Applet",
+    "X-Plasma-API-Minimum-Version": "6.0"
+}

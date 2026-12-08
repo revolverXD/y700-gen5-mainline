@@ -1,0 +1,2 @@
+PARTLABEL=baldur-root / ext4 defaults,noatime 0 1
+PARTLABEL=y700-sd /sd ext4 defaults,noatime,nofail,x-systemd.device-timeout=5 0 2

@@ -1,0 +1,10 @@
+[SddmGreeterTheme]
+Name=y700
+Description=Touch login for the Lenovo Legion Y700 Gen 5 tablet: user and password fields with Plasma Keyboard
+Author=y700-gen5 mainline
+License=GPL-2.0-or-later
+Type=sddm-theme
+Version=0.1
+MainScript=Main.qml
+ConfigFile=theme.conf
+QtVersion=6

@@ -1,0 +1,79 @@
+#!/usr/bin/env bash
+# On-demand hardware Charge Bypass & Charge Limit control for Y700 Gen 5 (via tb323fu-ctl).
+# Usage: y700-charge-bypass <on|off|toggle|limit <20..100>|status>
+set -euo pipefail
+
+get_json() {
+    tb323fu-ctl --json battery 2>/dev/null || echo '{"Battery":{}}'
+}
+
+is_bypass() {
+    get_json | python3 -c 'import json,sys; d=json.load(sys.stdin).get("Battery",{}); sys.exit(0 if d.get("Bypass") else 1)'
+}
+
+cmd_on() {
+    tb323fu-ctl bypass on >/dev/null
+    echo "Charge Bypass: ON (inhibit-charge)"
+}
+
+cmd_off() {
+    tb323fu-ctl bypass off >/dev/null
+    echo "Charge Bypass: OFF (auto)"
+}
+
+cmd_toggle() {
+    if is_bypass; then
+        cmd_off
+    else
+        cmd_on
+    fi
+}
+
+cmd_limit() {
+    local pct="${1:-}"
+    if ! [[ "$pct" =~ ^[0-9]+$ ]] || (( pct < 20 || pct > 100 )); then
+        echo "Error: limit must be an integer between 20 and 100" >&2
+        exit 2
+    fi
+    tb323fu-ctl charge-limit "$pct" >/dev/null
+    echo "Charge Limit: ${pct}%"
+}
+
+cmd_status() {
+    get_json | python3 -c '
+import json, sys
+b = json.load(sys.stdin).get("Battery", {})
+bypass = "ON" if b.get("Bypass") else "OFF"
+beh = "inhibit-charge" if b.get("Bypass") else "auto"
+lim = b.get("ChargeLimit", 100)
+cap = b.get("Capacity", 0)
+st = b.get("Status", "Unknown")
+mv = b.get("VoltageMv", 0)
+ma = b.get("CurrentMa", 0)
+usb_mv = b.get("InputVoltageMv", 0)
+usb_ma = b.get("InputCurrentMa", 0)
+print(f"bypass={bypass}")
+print(f"behaviour={beh}")
+print(f"limit={lim}")
+print(f"capacity={cap}")
+print(f"status={st}")
+print(f"voltage_mv={mv}")
+print(f"current_ma={ma}")
+online = 1 if usb_mv > 0 or st == "Charging" else 0
+print(f"usb_online={online}")
+print(f"usb_voltage_mv={usb_mv}")
+print(f"usb_current_ma={usb_ma}")
+'
+}
+
+case "${1:-status}" in
+    on) cmd_on ;;
+    off) cmd_off ;;
+    toggle) cmd_toggle ;;
+    limit) cmd_limit "${2:-}" ;;
+    status) cmd_status ;;
+    *)
+        echo "Usage: $0 <on|off|toggle|limit <20..100>|status>" >&2
+        exit 2
+        ;;
+esac
