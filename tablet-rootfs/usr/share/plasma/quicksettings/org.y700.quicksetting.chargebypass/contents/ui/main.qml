@@ -36,8 +36,8 @@ QS.QuickSetting {
 
     Connections {
         target: MobileShellState.ShellDBusClient
-        function onIsActionDrawerOpenChanged(visible) {
-            if (visible && !root.busy) {
+        function onIsActionDrawerOpenChanged() {
+            if (MobileShellState.ShellDBusClient.isActionDrawerOpen && !root.busy) {
                 root.checkState();
             }
         }
