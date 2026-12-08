@@ -1,0 +1,10 @@
+[1]
+Description=Droidloom Android apps prevent OSK resize loop
+fullscreen=true
+fullscreenrule=2
+wmclass=^(com\.|mobi\.|pl\.|ric\.|valsar\.|net\.|io\.|jp\.|kr\.|org\.(alesapps|develz)\.)
+wmclassmatch=3
+
+[General]
+count=1
+rules=1

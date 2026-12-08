@@ -1,2 +1,5 @@
 [Input]
 TabletMode[$i]=always
+
+[Wayland]
+OverlayVirtualKeyboardOnWindows=true
