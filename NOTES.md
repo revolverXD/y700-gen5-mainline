@@ -79,3 +79,28 @@
 - **`y700-touch-follow-screen`** (from u880, system service, enabled): inhibits the touchscreen input device (`NVTCapacitiveTouchScreen`, input3, gt9764 on i2c) while `aw99706-backlight/bl_power` != 0. A/B on y700: inhibiting input3 saves **157 mW** (4456 → 4299 mW idle, screen-on window) — bigger than u880's 95 mW. Side effect (same as u880): touch cannot wake the screen after DPMS; power button only. Currently dormant: see PowerDevil issue.
 - **Screen never blanked during testing:** not a bug — the user had **caffeine** (Plasma suspend inhibitor) enabled on purpose, which blocks DPMS. `powerdevilrc` was restored (deleted). `y700-touch-follow-screen` will engage whenever the display actually blanks (caffeine off); first real check pending then.
 - **AppArmor probe (Phase B 3):** `apparmor=0` (`N`) because `tb323fu-linux/kernel/config/reference.config` has `CONFIG_SECURITY_APPARMOR=y` but `CONFIG_LSM="landlock,lockdown,yama,..."` without apparmor, and the boot cmdline is the kernel-embedded `CONFIG_CMDLINE` + `CONFIG_CMDLINE_FORCE=y` in `tb323fu-linux/kernel/config/baldur.fragment` — NOT the LTBox payload (gap doc corrected). Enabling = add `apparmor=1` to that fragment, rebuild boot image (`tb323fu-linux/tools/build-boot.sh`), flash `boot_a` — boot-chain change, needs user approval. u880's 10 profiles (`NetworkManager`, `sshd`+`sshd-auth/session`, `pipewire`, `wireplumber`, `wpa_supplicant`, `bluetoothd`, `systemd-resolved`, `systemd-timesyncd`, `parser.conf`) all target services active on y700 (pipewire/wireplumber run as user services — profiles still apply).
+
+## 2026-12-11: custom kernel t72 (AppArmor) — broke on device, EDL restore in progress (session interrupted)
+
+**What was built:** kernel 7.3.0-tb323fu-t72+ from upstream v7.3 + the repo's 248 patches, built on this PC in distrobox `aosp` with the AOSP clang (`~/kb-t72/linux-tb323fu`, `O=out`, `LLVM=$CL/bin/`). Build order that works: `make dtbs vmlinux modules` (dtbs before vmlinux for builtin_fdt; INITRAMFS_SOURCE empty for the modules pass). modules_install → `~/kb-t72/mods` + aw882xx extra + `depmod` with host kmod. initramfs built with `kernel/initramfs/build.sh -k ... -m ... -b busybox-static(arm64 deb) -f fwroot(31/31 manifest OK) -r regdb -a <sha of Y700/backup-2026-10-12/boot_b.img>`; boot image packed with `tools/build-boot.sh`. All build artifacts live in `~/kb-t72/` (not in git).
+**Safety net created before flashing:** `Y700/backup-2026-12-11/boot_a-t71.img` = byte copy of the then-working boot_a, sha256 `ba7f646d1f0caf6e55cc79d99d06fdd6502e205069830a51da0c27d20da5d118` + SHA256SUMS next to it. boot_b never touched.
+**Flash (approved):** `tools/flash-boot.sh` over SSH wrote boot_a at 21:20, reboot.
+
+**On-device failure:** desktop came up, but touch, auto-rotate and Wi-Fi all dead, ssh/USB-gadget unreachable; display fine. Working theory: every modular driver is missing (ath12k, nt36536_ts, accel are `.ko`; display is built-in) — the initramfs "shared modules" squashfs didn't reach the running root. **Not proven yet.** The initramfs itself verified fine on the PC: sqfs contains all 830 .ko + modules.dep, layout correct.
+**Then:** tablet was power-cycled and stuck in the initramfs; the vol-up+down emergency chord printed `boot_b is not the expected image; not writing` — my baked-in `-a` hash (from the 2026-10-12 backup of boot_b) does not match the tablet's actual boot_b. Safety worked; the chord cannot restore.
+
+**Recovery facts learned (this device):**
+- Lenovo ABL fastboot (`is-userspace: no`) accepts `getvar`/`send` but rejects **Writing and Booting** ("unknown command") — fastboot cannot write anything on this tablet. `fastboot boot <img>` also refused. (All those attempts wrote nothing.)
+- EDL entry that worked: from fastboot screen, forced restart + hold vol-up; when that showed nothing on the bus, cold entry (tablet off → hold vol-up → plug USB → keep 15 s) enumerated `05c6:9008 QUSB_BULK`.
+- Host `edl` 3.52.1 (nix) gotchas: it crashes at startup unless the current directory contains a `logs/` dir (`FileNotFoundError: logs/log.txt`) — run it from a dir prepared for it (did: `~/kb-t72/logs`). `--loader=prog_firehose_ddr.elf` alone fails Sahara ("Unknown error"); must pass **`--loader=Y700/edl-loader/qsahara_device_programmer.xml`** (multi-image Sahara: xbl_sc etc.).
+- The `edl w boot_a ~/.../boot_a-t71.img --loader=...xml --memory=ufs` invocations each hit my tool timeout (600/900 s) without finishing output; whether any write completed is **unknown**. Device still enumerated as 9008 afterwards.
+
+**State at end of session:** tablet sitting in EDL, 9008 visible on the PC; boot_a on the tablet = the broken t72; the t71 restore is unverified/unfinished. AppArmor work is parked with the kernel — profiles, `pacman -S apparmor`, aa-status checks all still pending.
+
+**Resume steps:**
+1. From `~/kb-t72` (has `logs/`): `edl r boot_a check.img --loader=<qsahara xml> --memory=ufs`, compare to `ba7f646d…`. If equal → restore already done.
+2. If not equal → run the `edl w` again **with nohup/background** and long timeout; read back and verify.
+3. Leave EDL (LTBox → Reboot → System, or power cycle into it) → tablet should boot Linux t71 with working touch/rotate/Wi-Fi.
+4. Then diagnose from the running system: does `/lib/modules/7.3.0-tb323fu-t72+` appear in the state root, `journalctl -b` / console state of the initramfs modmove; figure why modules were missing.
+5. Get the true boot_b hash: `edl r boot_b` (or `sha256sum /dev/disk/by-partlabel/boot_b` from Linux) → bake with `-a` so the emergency chord works.
+6. Rebuild t72 with the fix, retest (flash-boot.sh), only then AppArmor profiles + NOTES + commit.
