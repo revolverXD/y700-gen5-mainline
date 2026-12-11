@@ -95,12 +95,17 @@
 - Host `edl` 3.52.1 (nix) gotchas: it crashes at startup unless the current directory contains a `logs/` dir (`FileNotFoundError: logs/log.txt`) — run it from a dir prepared for it (did: `~/kb-t72/logs`). `--loader=prog_firehose_ddr.elf` alone fails Sahara ("Unknown error"); must pass **`--loader=Y700/edl-loader/qsahara_device_programmer.xml`** (multi-image Sahara: xbl_sc etc.).
 - The `edl w boot_a ~/.../boot_a-t71.img --loader=...xml --memory=ufs` invocations each hit my tool timeout (600/900 s) without finishing output; whether any write completed is **unknown**. Device still enumerated as 9008 afterwards.
 
-**State at end of session:** tablet sitting in EDL, 9008 visible on the PC; boot_a on the tablet = the broken t72; the t71 restore is unverified/unfinished. AppArmor work is parked with the kernel — profiles, `pacman -S apparmor`, aa-status checks all still pending.
+**2026-12-11 22:50 EDL audit (two critical bugs caught before flashing):**
+1. **`boot_a-t71.img` is corrupt by 10 prepended ASCII bytes (`100663296\n`):** file size was `100,663,306` B instead of `100,663,296` B (`96 MiB`), shifting `ANDROID!` to offset `0x0a` (likely `blockdev --getsize64` + `dd` captured on the same stdout stream). Created clean verified copy `Y700/backup-2026-12-11/boot_a-t71-clean.img` via `tail -c +11` (`100663296` B exact, `ANDROID!` v4 at `0x0`, `AVBf` footer at exact end, sha256 `ebb1e3489d2533b77651c89daee97e2e1978b8287a93219253fcc54d8d282fab`). **Do NOT flash `boot_a-t71.img`; flash `boot_a-t71-clean.img`.**
+2. **`edl` 3.52.1 cannot speak SM8850 multi-image Sahara XML:** checked `edlclient/Library/sahara.py` — zero `sahara_config`/XML parsing, so `--loader=qsahara_device_programmer.xml` hung and wrote nothing (accidentally preventing the 10-byte-shifted image from being written). **Use LTBox** (`distrobox enter dist -- ltbox`) with `edl-loader/qsahara_device_programmer.xml` to flash `boot_a-t71-clean.img` to `boot_a`, then reboot to System.
+
+**State at end of session:** tablet sitting in EDL, 9008 visible on the PC; boot_a on the tablet = the broken t72; `boot_a-t71-clean.img` ready to flash via LTBox. AppArmor work is parked with the kernel — profiles, `pacman -S apparmor`, aa-status checks all still pending.
 
 **Resume steps:**
-1. From `~/kb-t72` (has `logs/`): `edl r boot_a check.img --loader=<qsahara xml> --memory=ufs`, compare to `ba7f646d…`. If equal → restore already done.
-2. If not equal → run the `edl w` again **with nohup/background** and long timeout; read back and verify.
-3. Leave EDL (LTBox → Reboot → System, or power cycle into it) → tablet should boot Linux t71 with working touch/rotate/Wi-Fi.
-4. Then diagnose from the running system: does `/lib/modules/7.3.0-tb323fu-t72+` appear in the state root, `journalctl -b` / console state of the initramfs modmove; figure why modules were missing.
-5. Get the true boot_b hash: `edl r boot_b` (or `sha256sum /dev/disk/by-partlabel/boot_b` from Linux) → bake with `-a` so the emergency chord works.
-6. Rebuild t72 with the fix, retest (flash-boot.sh), only then AppArmor profiles + NOTES + commit.
+1. Launch LTBox (`distrobox enter dist -- ltbox`), select loader `edl-loader/qsahara_device_programmer.xml`, flash `boot_a-t71-clean.img` (`ebb1e348…`) to `boot_a`, and Reboot → System (if Sahara fails due to prior `edl` runs, power-cycle into a fresh EDL session first).
+2. Tablet should boot Linux t71 with working touch/rotate/Wi-Fi.
+3. Then diagnose from the running system: does `/lib/modules/7.3.0-tb323fu-t72+` appear in the state root, `journalctl -b` / console state of the initramfs modmove; figure why modules were missing.
+4. Get the true boot_b hash: `sha256sum /dev/disk/by-partlabel/boot_b` from Linux → bake with `-a` so the emergency chord works.
+5. Rebuild t72 with the fix, retest (flash-boot.sh), only then AppArmor profiles + NOTES + commit.
+
+**RESOLVED (same night, by the user/Agy):** tablet restored and now boots 7.3.0-tb323fu-t71 again; ssh works. The earlier t71 backup had 10 stray bytes prepended (AGENT.md rule: never mix text with dd on one stdout) — the clean image is `backup-2026-12-11/boot_a-t71-clean.img` (sha ebb1e348…). New verified backup of the *running* boot_a: `Y700/backup-2026-12-11-session2/boot_a-t71-running.img` (100663296 B exactly, ANDROID! header, sha ebb1e348… = identical to the clean image). **Live boot_b sha256 = `dddfdf3b0a3b417a28be814b2d8a5696279fad19151b06a9eea309f3d2239539`** — this is the hash any new initramfs must carry with `-a`; the 2026-10-12 boot_b backup is stale (explains the refused emergency chord). New operating rules (now in AGENT.md): never touch boot_a or existing backups; create new backups instead. t72's module-loss failure and AppArmor stay parked; diagnosis must start from the running system (see resume steps 4-6 above).
