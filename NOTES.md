@@ -62,4 +62,12 @@
   - Created `patches/plasma-keyboard-0001-breeze-style-live-screen.patch` to read `screenWidth`/`screenHeight` from the live `keyboard.Window.window` (falling back to `keyboard.Screen` / `Screen`), built and installed `plasma-keyboard 6.8.4-1.1` natively on the tablet, and respawned `plasma-keyboard` via `kwriteconfig6 --notify` with zero QML errors.
 - **Next / Optional:**
   1. RGB ring light modes & Y700 Tools controls (`tb323fu-ctl ledring`).
-  2. Optional daemons if wanted: `y700-gyro` (DSU motion server), `earlyoom`, Droidloom install + `/sd` cell bind mount, QAIRT SDK (`/opt/qairt`).
+  2. Optional daemons if wanted: `y700-gyro` (DSU motion server), Droidloom install + `/sd` cell bind mount, QAIRT SDK (`/opt/qairt`).
+
+## 2026-12-11: u880 Gap Port, Phase A (low-risk daemon parity)
+- **Plan:** `y700_u880_gap.md` holds the full u880→y700 gap analysis with probe results and phases A/B/C. User decided not to port `u880-net-resume` (Wi-Fi survives s2idle on y700) or `u880-dp-audio` (DP audio switching already works).
+- **`earlyoom` 1.9.0-1 (pacman extra):** installed, `systemctl enable --now earlyoom`. Defaults kept: SIGTERM when mem avail ≤10 % and swap free ≤10 %, SIGKILL at ≤5 %. Verified active; log shows `mem avail: 6077 of 12010 MiB` — kernel/firmware-reserved memory is not available to userspace, this is normal on this SoC.
+- **`y700-fossilize-limit`** (ported from u880 #12, mirrored at `tablet-rootfs/usr/local/bin/y700-fossilize-limit` + user unit `tablet-rootfs/home/david/.config/systemd/user/`): confines every `fossilize_replay` (Steam shader pre-caching) to cores 0–5 at idle scheduling/I/O priority. u880 used cores 0–6; on SM8850 the topology is 6 perf cores 0–5 @ 3628800 kHz + 2 prime cores 6–7 @ 4608000 kHz (checked via `cpuinfo_max_freq`), so both primes stay free. Installed root:root 755, user unit enabled for david, `active (running)`.
+- **`y700-game-inhibit`** (ported from u880 #10): holds `kde-inhibit --power --screenSaver` (PowerDevil present; `systemd-inhibit idle:sleep` fallback) while any `SteamLaunch AppId=<id> --` game wrapper exists, so gamepad idle doesn't blank the screen. `kde-inhibit`, `busctl`, `taskset`, `chrt`, `ionice` all present. Installed and `active (running)`.
+- **Not done:** Steam's global "Enable Shader Pre-caching" checkbox — it's a GUI setting, absent from `config.vdf` while Steam is closed; set it in Steam on next launch (~1 min). u880's lesson: 8 fossilize processes at ~560 % CPU wrecked games during first-run precaching.
+- **Gotcha:** `su - david -c 'XDG_RUNTIME_DIR=... systemctl --user ... && systemctl --user ...'` — the env prefix applies only to the first command in an `&&` chain; wrap in `export ...;` instead.

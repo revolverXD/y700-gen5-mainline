@@ -13,6 +13,8 @@ Working instructions and live hardware facts for agents working in `/home/david/
   - `/dev/sda17` (`baldur-root`): `385.9 GiB` (`ext4`, mounted at `/`, `PARTLABEL=baldur-root`)
   - LUN 0 GPT backup: `backups/lun0-gpt.bak` (pre-shrink original)
 - **microSD (`/dev/mmcblk0`, 931.8 GiB):** Single `ext4` partition (`PARTLABEL=y700-sd`, mounted at `/sd`, `907 GiB` free, owned by `david:david`, symlinked at `/home/david/sd`) for Steam games & Proton builds.
+- **Steam/thermal guards (installed 2026-12-11):** `earlyoom` (system service, defaults), user services `y700-fossilize-limit` (pins `fossilize_replay` to perf cores 0–5, primes 6–7 free) and `y700-game-inhibit` (keeps screen awake while a Steam game runs). Leave Steam's global "Enable Shader Pre-caching" **off** — hours of all-core replays (u880 lesson).
+- **Gotchas:** Plasma 6 idle/DPMS policy lives in `~/.config/powerdevilrc` (not `powermanagementprofilesrc`); NetworkManager power-save settings break if duplicated across conf files; in `su - user -c 'A=1 cmd1 && cmd2'` the env prefix applies only to `cmd1` — use `export`.
 
 ## 2. Boot Chain & Safety Rules (CRITICAL)
 - **Bootloader stays locked (`ro.boot.flash.locked=1`, `verifiedbootstate=green`)**; stock ABL loads the LTBox-verified `gbl_root_baldur` EFI payload from `efisp`, which relaxes verified boot for `boot` **only**.

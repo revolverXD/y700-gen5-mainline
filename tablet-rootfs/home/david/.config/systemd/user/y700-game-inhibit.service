@@ -1,0 +1,11 @@
+[Unit]
+Description=Y700: inhibit screen lock and sleep while a Steam game runs
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+ExecStart=/usr/local/bin/y700-game-inhibit
+Restart=on-failure
+
+[Install]
+WantedBy=graphical-session.target

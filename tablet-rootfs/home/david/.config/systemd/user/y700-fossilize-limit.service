@@ -1,0 +1,11 @@
+[Unit]
+Description=Y700: keep Steam shader pre-caching on the perf cores at idle priority
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+ExecStart=/usr/local/bin/y700-fossilize-limit
+Restart=on-failure
+
+[Install]
+WantedBy=graphical-session.target
