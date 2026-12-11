@@ -56,6 +56,10 @@
   - Enabled `[Wayland] OverlayVirtualKeyboardOnWindows=true` in `tablet-rootfs/etc/xdg/kwinrc` and added a KWin fullscreen window rule in `tablet-rootfs/home/david/.config/kwinrulesrc` for Droidloom Android package `wmclass`es so KWin floats `plasma-keyboard` over Android windows without resizing them. Verified live in Google Play Store.
 - **USB-C Dock Hotplug Note:**
   - Unpowered USB-C docks (`GenesysLogic USB2.1 Hub`) can brownout-cycle on VBUS (`error -110`, `attempt power cycle`), causing KWin DRM re-probes and KScreen resetting `DSI-1` `autoRotation` to `"Never"`. Plug external PD power into the dock before connecting to the tablet; if rotation gets disabled, restore with `WAYLAND_DISPLAY=wayland-1 QT_QPA_PLATFORM=wayland kscreen-doctor output.DSI-1.autoRotatePolicy.always`.
+## 2026-12-10: Portrait Keyboard Resize Fix
+- **`plasma-keyboard` Portrait Resize Fix (`plasma-keyboard 6.8.4-1.1`, verified):**
+  - `src/styles/breeze/style.qml` read `Screen.width` and `Screen.height` directly on `KeyboardStyle`, which inherits from `QtObject` (not `QQuickItem` or `QQuickWindow`). In Qt Quick (`QQuickScreenAttached`), attaching `Screen` to a plain `QtObject` binds `QGuiApplication::primaryScreen()` once at construction and never follows `QWindow::screenChanged` or `primaryScreenChanged`. After suspend/resume or DPMS (`There are no outputs - creating placeholder screen`), the original `QScreen` was destroyed and `style.qml`'s dimensions stayed permanently frozen at landscape width (`1216px`) when rotating to vertical (`762×1216`).
+  - Created `patches/plasma-keyboard-0001-breeze-style-live-screen.patch` to read `screenWidth`/`screenHeight` from the live `keyboard.Window.window` (falling back to `keyboard.Screen` / `Screen`), built and installed `plasma-keyboard 6.8.4-1.1` natively on the tablet, and respawned `plasma-keyboard` via `kwriteconfig6 --notify` with zero QML errors.
 - **Next / Optional:**
   1. RGB ring light modes & Y700 Tools controls (`tb323fu-ctl ledring`).
   2. Optional daemons if wanted: `y700-gyro` (DSU motion server), `earlyoom`, Droidloom install + `/sd` cell bind mount, QAIRT SDK (`/opt/qairt`).

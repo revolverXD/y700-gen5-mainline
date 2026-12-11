@@ -1,0 +1,62 @@
+From: Antigravity <noreply@google.com>
+Subject: [PATCH] Breeze style: track live window/item Screen instead of stale QtObject Screen
+
+KeyboardStyle inherits from QtObject (not QQuickItem or QQuickWindow).
+In Qt Quick's QQuickScreenAttached, attaching Screen to a plain QtObject
+only binds to QGuiApplication::primaryScreen() once at construction and
+never follows QWindow::screenChanged or primaryScreenChanged.
+
+When the display output is removed and recreated across suspend/resume
+or DPMS ("There are no outputs - creating placeholder screen"), the
+original QScreen is destroyed, leaving KeyboardStyle's QQuickScreenAttached
+with a null QPointer<QScreen>. From then on, Screen.width and Screen.height
+in style.qml never emit change signals on screen rotation, freezing the
+keyboard at its pre-sleep landscape dimensions in portrait orientation.
+
+Read the live screen dimensions from keyboard.Window.window (falling back
+to keyboard.Screen and Screen) so rotation and screen recreation always
+recompute targetKeyboardHeight, aspectRatio, and keyboardDesignWidth/Height.
+
+diff --git a/src/styles/breeze/style.qml b/src/styles/breeze/style.qml
+index 3c31aef..4b82caa 100644
+--- a/src/styles/breeze/style.qml
++++ b/src/styles/breeze/style.qml
+@@ -50,13 +50,23 @@ KeyboardStyle {
+         }
+     }
+ 
++    // KeyboardStyle is a QtObject, so Screen attached directly to it does not
++    // track screen replacement after suspend/DPMS ("placeholder screen").
++    // Read from the live InputPanelWindow / keyboard Item instead.
++    readonly property real screenWidth: (keyboard && keyboard.Window.window && keyboard.Window.window.width > 0)
++        ? keyboard.Window.window.width
++        : ((keyboard && keyboard.Screen.width > 0) ? keyboard.Screen.width : Screen.width)
++    readonly property real screenHeight: (keyboard && keyboard.Window.window && keyboard.Window.window.height > 0)
++        ? keyboard.Window.window.height
++        : ((keyboard && keyboard.Screen.height > 0) ? keyboard.Screen.height : Screen.height)
++
+     // Always have the keyboard panel be 30% of the screen height, or 150px (whichever is larger)
+-    readonly property real targetKeyboardHeight: Math.max(Screen.height * 0.3, 150)
++    readonly property real targetKeyboardHeight: Math.max(screenHeight * 0.3, 150)
+ 
+     // The value to multiply the height by to get the width
+     readonly property real aspectRatio: {
+         // Ratio to just fill the screen width
+-        const fillScreenWidth = Screen.width / targetKeyboardHeight;
++        const fillScreenWidth = screenWidth / targetKeyboardHeight;
+         if (PlasmaKeyboardSettings.panelFillScreenWidth) {
+             return fillScreenWidth;
+         }
+@@ -68,10 +78,10 @@ KeyboardStyle {
+     // Calculate width based on the height so that the keyboard height is always targetKeyboardHeight
+     keyboardDesignWidth: aspectRatio * keyboardDesignHeight;
+     keyboardDesignHeight: {
+-        if (Screen.width < 500) {
++        if (screenWidth < 500) {
+             // Phone mode
+             return 800;
+-        } else if (Screen.width < 1200) {
++        } else if (screenWidth < 1200) {
+             // Wider
+             return 600;
+         }
