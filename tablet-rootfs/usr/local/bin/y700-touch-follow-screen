@@ -1,0 +1,15 @@
+#!/bin/sh
+# Inhibit the touchscreen while the backlight is off (DPMS): the NVTCapacitive controller keeps scanning even untouched; measured ~157 mW at idle (4456 -> 4299 mW, screen on; same saving at screen-off). Only the power button wakes after this.
+# shortcut: polls bl_power once a second (sysfs gives no change event for it); touch returns <=1 s after screen-on.
+B=/sys/class/backlight/aw99706-backlight/bl_power
+I=$(grep -l NVTCapacitiveTouchScreen /sys/class/input/input*/name | head -1)
+[ -n "$I" ] && [ -f "$B" ] || exit 1
+I=${I%/name}/inhibited
+# Re-enable touch and EXIT on stop (a TERM trap that does not exit kept the loop alive on u880: 90 s shutdown hang).
+trap 'echo 0 > "$I"; exit 0' INT TERM
+last=
+while :; do
+	if [ "$(cat "$B")" = 0 ]; then want=0; else want=1; fi
+	[ "$want" != "$last" ] && echo "$want" > "$I" && last=$want
+	sleep 1
+done
