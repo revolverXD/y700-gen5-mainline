@@ -23,6 +23,7 @@ Working instructions and live hardware facts for agents working in `/home/david/
 - **`boot_a`** = Mainline Linux kernel (`7.3.0-tb323fu-t71`), **`boot_b`** = Stock Android boot image.
 - **Emergency return to Android:** Hold **Volume Up + Volume Down for 10 seconds** in Linux to restore `boot_b` and reboot to Android.
 - **NEVER write to `efisp`, `recovery`, `dtbo`, `vbmeta`, `vendor_boot`, or `super` by hand.** A bad `recovery` or unverified `efisp` GBL can mark the slot unbootable or permanently break Play Integrity / Widevine L1.
+- **Never write `boot_a` without explicit user permission** (added 2026-12-12 night, with the Android rule above): kernel test changes go to the SD card (`baldur-root-sd` / an SD-based test root), not to `boot_a` or `baldur-root`.
 - **Any modification to, or booting into, Android requires explicit user permission** (user rule 2026-12-12): ask before writing any Android-side partition, before `switch-to-android`/back-to-android, and before any reboot that lands in Android. Linux (boot_a) work continues without asking each time.
 - **NEVER flash partitions, repartition storage, wipe data, or reboot the tablet without explicit user approval.**
 - **Recovery kit:** Full 23-partition EDL dump + Sahara loader + LTBox live in `/home/david/External/Blinding/Y700/` (also mirrored in `/home/david/External/Data/Y700/`).
