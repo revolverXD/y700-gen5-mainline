@@ -23,6 +23,7 @@ Working instructions and live hardware facts for agents working in `/home/david/
 - **`boot_a`** = Mainline Linux kernel (`7.3.0-tb323fu-t71`), **`boot_b`** = Stock Android boot image.
 - **Emergency return to Android:** Hold **Volume Up + Volume Down for 10 seconds** in Linux to restore `boot_b` and reboot to Android.
 - **NEVER write to `efisp`, `recovery`, `dtbo`, `vbmeta`, `vendor_boot`, or `super` by hand.** A bad `recovery` or unverified `efisp` GBL can mark the slot unbootable or permanently break Play Integrity / Widevine L1.
+- **Any modification to, or booting into, Android requires explicit user permission** (user rule 2026-12-12): ask before writing any Android-side partition, before `switch-to-android`/back-to-android, and before any reboot that lands in Android. Linux (boot_a) work continues without asking each time.
 - **NEVER flash partitions, repartition storage, wipe data, or reboot the tablet without explicit user approval.**
 - **Recovery kit:** Full 23-partition EDL dump + Sahara loader + LTBox live in `/home/david/External/Blinding/Y700/` (also mirrored in `/home/david/External/Data/Y700/`).
 - **EDL flashing MUST use LTBox, NOT `bkerler/edl`:** SM8850 (`kaanapali`) requires multi-image Sahara (`edl-loader/qsahara_device_programmer.xml`). Host `edl` 3.52.1 has **no** `<sahara_config>` XML support in `sahara.py` and hangs until timeout without writing. Run `distrobox enter dist -- ltbox` and pick `qsahara_device_programmer.xml`. (If a prior failed `edl` attempt left Sahara wedged, power-cycle into a fresh EDL session first.)
