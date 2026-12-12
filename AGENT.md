@@ -17,13 +17,18 @@ Working instructions and live hardware facts for agents working in `/home/david/
 - **Gotchas:** Plasma 6 idle/DPMS policy lives in `~/.config/powerdevilrc` (not `powermanagementprofilesrc`); NetworkManager power-save settings break if duplicated across conf files; in `su - user -c 'A=1 cmd1 && cmd2'` the env prefix applies only to `cmd1` — use `export`.
 
 ## 2. Boot Chain & Safety Rules (CRITICAL)
+- **This is a Linux tablet, ever.** Never touch the Android side at all: do not write `boot_b`, any Android system partition, or Android data, and do not use Android as the working system. User rule of 2026-12-12, repeated emphatically ("i don't want you ever touch android on this tablet ever!") after a stock-Android `boot_a` restore during kexec testing drew objections. Linux must be the booted system; `boot_a` (Linux kernel) is the only partition we normally write.
+- **Experiments go on an SD card.** Never test kernels/root changes on `baldur-root` or other internal partitions; ask the user to insert an SD card and experiment there (`baldur-root-sd`). `baldur-root` itself stays as is.
 - **Bootloader stays locked (`ro.boot.flash.locked=1`, `verifiedbootstate=green`)**; stock ABL loads the LTBox-verified `gbl_root_baldur` EFI payload from `efisp`, which relaxes verified boot for `boot` **only**.
 - **`boot_a`** = Mainline Linux kernel (`7.3.0-tb323fu-t71`), **`boot_b`** = Stock Android boot image.
 - **Emergency return to Android:** Hold **Volume Up + Volume Down for 10 seconds** in Linux to restore `boot_b` and reboot to Android.
 - **NEVER write to `efisp`, `recovery`, `dtbo`, `vbmeta`, `vendor_boot`, or `super` by hand.** A bad `recovery` or unverified `efisp` GBL can mark the slot unbootable or permanently break Play Integrity / Widevine L1.
 - **NEVER flash partitions, repartition storage, wipe data, or reboot the tablet without explicit user approval.**
-- **Recovery kit:** Full 23-partition EDL dump + Sahara loader + LTBox live in `/home/david/External/Blinding/Y700/`.
-- **Fastboot quirk on this NixOS host:** Real ABL fastboot only enumerates on the **second** USB-C port (`18d1:d00d`).
+- **Recovery kit:** Full 23-partition EDL dump + Sahara loader + LTBox live in `/home/david/External/Blinding/Y700/` (also mirrored in `/home/david/External/Data/Y700/`).
+- **EDL flashing MUST use LTBox, NOT `bkerler/edl`:** SM8850 (`kaanapali`) requires multi-image Sahara (`edl-loader/qsahara_device_programmer.xml`). Host `edl` 3.52.1 has **no** `<sahara_config>` XML support in `sahara.py` and hangs until timeout without writing. Run `distrobox enter dist -- ltbox` and pick `qsahara_device_programmer.xml`. (If a prior failed `edl` attempt left Sahara wedged, power-cycle into a fresh EDL session first.)
+- **Fastboot quirk & limits:** Real ABL fastboot (`is-userspace: no`) only enumerates on the **second** USB-C port (`18d1:d00d`) on this NixOS host, and Lenovo's locked ABL rejects `fastboot flash` and `fastboot boot` (`unknown command`).
+- **Verify every `boot_a` backup before flashing:** Always check exact partition size (`100663296` bytes / `96 MiB`), `ANDROID!` magic at offset `0x0`, and `AVBf` footer at the end (`head -c 64 ... | hexdump -C`). Never combine text output (e.g. `blockdev --getsize64`) with `dd` on the same SSH stdout stream — `backup-2026-12-11/boot_a-t71.img` had 10 stray bytes (`100663296\n`) prepended; use `boot_a-t71-clean.img` (`sha256: ebb1e348…`) instead.
+- **Custom kernel initramfs (`-a` hash):** Always verify the live `boot_b` hash (`sha256sum /dev/disk/by-partlabel/boot_b`) before passing `-a` to `kernel/initramfs/build.sh`; a stale backup hash disables the Vol-Up+Vol-Down emergency restore chord.
 
 ## 3. Tablet Access (SSH via `ssh-agent`)
 - **Tablet Wi-Fi IP:** `192.168.50.141` (hostname `tb323fu-arch`)
