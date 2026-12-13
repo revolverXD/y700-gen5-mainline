@@ -187,6 +187,32 @@ Full session log of this phase is in the agent session (KT30-KT59). Durable fact
    - **Local OpenAI API & WebUI (`y700-llm-server.service`):** Enabled with `Y700_LLM_LAZY_LOAD=1` + `Y700_LLM_IDLE_SEC=300` (5-min idle unload), verified `/v1/models` (both models listed) and live `/v1/chat/completions` on `http://127.0.0.1:8080`.
    - **Local Whisper.cpp (`y700-whisper` + `/opt/whisper-y700`):** Built with Vulkan 1.4 (`GGML_VULKAN=ON`) + ARMv9 SME/SVE2, downloaded `ggml-small-q5_1.bin` (`~/models/whisper/`), verified live (11 s JFK clip transcribed in `3.3 s`, auto-detected `en` p=0.97); supports file & `y700-whisper mic [secs]`.
 
+### Manual On-Device Verification Checklist (Owner TODO)
+- [ ] **RGB LED Ring (KCM + Quick Tile + Auto-Rules + 4-Tier Charge Halo):**
+  - Open **System Settings → Y700 Tools → Hardware → RGB Ring**: test all 7 presets (`Off`, `Constant`, `Pulsing`, `Wave`, `Gaming RGB`, `Audio Visualizer`, `Charge Halo`), color swatches, brightness/speed sliders, **Test Pulse**, and **Refresh Status**.
+  - Check **Charge Halo** color matches battery level (`0–15%` Red, `16–50%` Orange, `51–80%` Green, `81–100%` Blue).
+  - Open `mpv` playing audio/video and confirm ring auto-switches to the selected **Media & Audio Preset** (and reverts when closed; stays off if preset is manually `Off`).
+  - Open Quick Settings drawer (reload Plasma shell/re-login if needed) and verify **RGB Ring** tile popup + preset switching.
+- [ ] **Dual 170 Hz LRA Haptics:**
+  - Open **Y700 Tools → Hardware → Torch & Haptics**: test **Test Left**, **Test Right**, **Test Both**, **Test Notification**, and **Strength** slider.
+  - Type on `plasma-keyboard` OSK and verify crisp LRA keypress haptics (`Full` / `Quiet` vs `Silent`).
+- [ ] **Double-Tap-to-Wake (KCM + Quick Tile):**
+  - Confirm **Double-Tap to Wake** is `On` in **Y700 Tools → Display & Sensors → Display** (or via the **Double-Tap** Quick Settings tile).
+  - Press Power to turn screen off, wait ~2 s, then double-tap the screen and verify the display wakes cleanly.
+  - Toggle it `Off` and verify double-tap no longer wakes the screen (deep sleep standby).
+- [ ] **microSD 202 MHz High-Speed Retimer:**
+  - Open **Y700 Tools → Hardware → USB-C & System** and verify **202 MHz SDR104 Mode** shows `SD1TB · 201 MHz`.
+  - Mount the microSD and verify normal read/write + Steam game loading with no I/O errors in `dmesg`.
+  - After next reboot, confirm `y700-sd-retimer.service` automatically brings the SD card up at `202 MHz`.
+- [ ] **Hardware Video (`qcom-iris` + `mpv`):**
+  - Play a 4K H.264, 4K HEVC (8-bit or 10-bit), and VP9 video in `mpv` (press `i` to view stats overlay) and confirm `hwdec: v4l2m2m-copy` is active with smooth playback and low CPU usage.
+- [ ] **Hexagon v81 NPU Expansion:**
+  - Open **Y700 Tools → AI / Services → Hexagon NPU**: verify status reads `Hexagon v81 (HTP0)`, click **Validate NPU (QNN HTP)** and confirm `Unit Test: Passed`.
+  - Open `http://127.0.0.1:8080` in a browser and chat with both `gemma-4-E2B_q4_0-it` and `Qwen3-4B-Q4_0` (confirm lazy load works and RAM frees after 5 min idle).
+  - Run `y700-whisper mic 5` in a terminal, speak a sentence, and verify live microphone transcription.
+- [ ] **Droidloom + Waydroid Quick Tile:**
+  - Tap the **Waydroid** Quick Settings tile to stop/start Droidloom and launch an Android app.
+
 ## 2026-12-13: SD root verified via kexec, AppArmor alive on cold boot, then t73n in boot_a fails to cold boot — recovery handed over
 
 **CURRENT STATE (read this first):** live `boot_a` = **t73n test image (sha256 7abb9bee…, boots badly, see below)**. The tablet currently does not boot a usable Linux; it loops kernel-text → black, and often ends up in a half-EDL (`05c6:900e`) which LTBox does not accept. **To restore: write `backups/boot_a-t71-2026-12-13.img` to boot_a over EDL with LTBox** (100663296 B exact byte-copy of the working t71 boot_a, sha256 `ebb1e348…` = the known-good image from `Y700/backup-2026-12-11-session2/boot_a-t71-running.img`). Nothing else on disk changed; boot_b/Android untouched. After the write, t71 must come back on `ssh root@192.168.50.141`.
