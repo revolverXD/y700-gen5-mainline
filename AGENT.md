@@ -7,7 +7,7 @@ Working instructions and live hardware facts for agents working in `/home/david/
 - **SoC:** Qualcomm Snapdragon 8 Elite Gen 5 (`SM8850` / `soc_id 661` / `CANOEP` / "kaanapali") — 2× Oryon Gen 3 Prime + 6× Oryon Gen 3 Perf, Adreno 840 GPU
 - **RAM / Swap:** 16 GB LPDDR5X (`14 GiB` visible to Linux) + `14.8 GiB` ZRAM (`/dev/zram0`)
 - **Display:** 8.8" 3040×1904 IPS LCD, 30/60/90/120/144/164 Hz, DSC 1.2 10-bit (`/dev/dri/by-path/platform-9801000.display-controller-card`)
-- **OS:** Arch Linux ARM (`Linux 7.3.0-tb323fu-t71`) with **SDDM** (`y700` touch theme + `plasma-keyboard`) + **Plasma Mobile 6.8.4**
+- **OS:** Arch Linux ARM (`Linux 7.4.0-rc6-tb323fu-t74p` with AppArmor, Rust Android Binder, FastRPC leak fix, `DEVMEM=n`) with **SDDM** (`y700` touch theme + `plasma-keyboard`) + **Plasma Mobile 6.8.4**
 - **Storage (Internal UFS 4.1 `/dev/sda`, 472.5 GiB):**
   - `/dev/sda16` (`userdata`): `64.0 GiB` (Android 16 ROW `ZUI_18.0.12.104_260711`)
   - `/dev/sda17` (`baldur-root`): `385.9 GiB` (`ext4`, mounted at `/`, `PARTLABEL=baldur-root`)
@@ -28,6 +28,7 @@ Working instructions and live hardware facts for agents working in `/home/david/
 - **NEVER flash partitions, repartition storage, wipe data, or reboot the tablet without explicit user approval.**
 - **Recovery kit:** Full 23-partition EDL dump + Sahara loader + LTBox live in `/home/david/External/Blinding/Y700/` (also mirrored in `/home/david/External/Data/Y700/`).
 - **EDL flashing MUST use LTBox, NOT `bkerler/edl`:** SM8850 (`kaanapali`) requires multi-image Sahara (`edl-loader/qsahara_device_programmer.xml`). Host `edl` 3.52.1 has **no** `<sahara_config>` XML support in `sahara.py` and hangs until timeout without writing. Run `distrobox enter dist -- ltbox` and pick `qsahara_device_programmer.xml`. (If a prior failed `edl` attempt left Sahara wedged, power-cycle into a fresh EDL session first.)
+- **EDL entry from fastboot:** Do **NOT** use LTBox's "boot to EDL" from locked ABL fastboot — ABL ignores it and reboots into `boot_a` (if broken, it lands in a half-EDL/crashdump state). Instead, select **Power off** on the fastboot screen, unplug USB-C, **hold Volume Up**, plug USB-C back into the fastboot port, and keep holding Volume Up for 10–15 s (black screen) until the host sees `05c6:9008`.
 - **Fastboot quirk & limits:** Real ABL fastboot (`is-userspace: no`) only enumerates on the **second** USB-C port (`18d1:d00d`) on this NixOS host, and Lenovo's locked ABL rejects `fastboot flash` and `fastboot boot` (`unknown command`).
 - **Verify every `boot_a` backup before flashing:** Always check exact partition size (`100663296` bytes / `96 MiB`), `ANDROID!` magic at offset `0x0`, and `AVBf` footer at the end (`head -c 64 ... | hexdump -C`). Never combine text output (e.g. `blockdev --getsize64`) with `dd` on the same SSH stdout stream — `backup-2026-12-11/boot_a-t71.img` had 10 stray bytes (`100663296\n`) prepended; use `boot_a-t71-clean.img` (`sha256: ebb1e348…`) instead.
 - **Custom kernel initramfs (`-a` hash):** Always verify the live `boot_b` hash (`sha256sum /dev/disk/by-partlabel/boot_b`) before passing `-a` to `kernel/initramfs/build.sh`; a stale backup hash disables the Vol-Up+Vol-Down emergency restore chord.

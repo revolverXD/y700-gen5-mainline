@@ -145,6 +145,33 @@ Full session log of this phase is in the agent session (KT30-KT59). Durable fact
 - Pack pitfalls hit: kernel tree has no `kernel/initramfs` or `tools/build-boot.sh` — they live in this repo (`tb323fu-linux/...`, `tools/...`); build.sh refuses a modules dir with `build`/`source` symlinks (delete them, depmod before); depmod must run in the container (apt kmod) or on the host; `-E discard=false` is not an option (silently ignored), `-E nodiscard` is.
 - Boot selection for the test: write file `/etc/tb323fu/boot-next` = `baldur-root-sd` on the internal root; init then boots the SD root once. Plan: kexec the t73 Image from the running t71 first (no boot_a write), verify AppArmor + SD boot, then ask the user about a permanent boot_a write.
 
+## 2026-12-13: Proper EDL Entry Procedure (from Fastboot)
+- **Do NOT use LTBox's "boot to EDL" from locked ABL fastboot (`18d1:d00d`):** Lenovo's locked ABL (`is-userspace: no`) ignores fastboot's reboot-to-EDL command and instead reboots normally into `boot_a`. If `boot_a` has a broken kernel, it boots Linux and wedges/panics into a "half-EDL" / crashdump state instead of a clean Sahara EDL session.
+- **Working cold hardware EDL entry (`05c6:9008`):**
+  1. On the fastboot screen, use **Volume** keys to select **Power off**, press **Power**, and wait ~5 s.
+  2. **Unplug** the USB-C cable from the tablet.
+  3. **Press and hold Volume Up** (do not press Power).
+  4. While still holding **Volume Up**, **plug the USB-C cable into the tablet** (use the same USB-C port that fastboot enumerates on).
+  5. Keep holding **Volume Up** for **10–15 s** (screen stays black) until the host enumerates `05c6:9008` (`QUSB_BULK`).
+- **Restore `boot_a` in LTBox (`distrobox enter dist -- ltbox`):**
+  - Loader: `/home/david/External/Blinding/Y700/edl-loader/qsahara_device_programmer.xml`
+  - Flash **`boot_a` only**: `/home/david/External/Blinding/Y700/backup-2026-12-11-session2/boot_a-t71-running.img` (`100663296` bytes, sha256 `ebb1e348…`)
+  - Reboot → System.
+
+## 2026-12-13: Linux 7.4 (`7.4.0-rc6-tb323fu-t74p`) + Full U880 Kernel Parity (verified)
+- **Clean `v7.4-rc6` port (`/home/david/External/Blinding/src/k74-y700/`):**
+  - Cloned upstream `torvalds/linux` `v7.4-rc6` (`292ac9b693fa`), ported all 233 `tb323fu-linux` patches (skipping ~30 already merged in `v7.4-rc1..rc6` per `PROVENANCE.md` and rebasing minor context/API shifts).
+  - Fixed v7.4 API changes cleanly: `gc08a8.c` and `s5kjns.c` (`const struct v4l2_subdev_client_info *ci` in `v4l2_subdev_pad_ops`), `ath12k/dp_rx.c` (`ath12k_dp_rx_desc_count(dp_params)`), `gunyah/vm_mgr.h` (`set_direct_map_{invalid,default}_noflush(..., 1)`), and out-of-tree `aw882xx.c` (`snd_soc_register_component` + `gpiod_set_value_cansleep(gpio_to_desc(...))`).
+  - **Key 7.4 boot fix (`cpuidle-psci-domain.c`):** Linux 7.4 changed `pm_genpd_init(pd, pd_gov, use_osi)` to pass `is_off = true` when OSI is enabled; combined with patch `0106`'s `GENPD_FLAG_RPM_ALWAYS_ON` on `power-domain-system`, `pm_genpd_init()` returned `-EINVAL`, tearing down `/psci/power-domain-system` and deferring `18900000.rsc` (and all clocks/regulators/UFS/MMC/USB). Fixed by passing `is_off = false` (without `GENPD_FLAG_POWER_UNKNOWN`) for `power-domain-system` on `lenovo,baldur`.
+- **Stage 1 (`7.4.0-rc6-tb323fu-t74`, `boot_t74.img`, sha256 `4058d864…`):** Flashed to `boot_a` and verified live: display (`card1-DSI-1`, `card1-DP-1`), Adreno 840 GPU, touch (`nt36536_ts`), Wi-Fi (`ath12k_wifi7`), Bluetooth, speakers (`aw882xx` `speaker-test` clean), sensors (`iio-sensor-proxy` accel/ALS/prox/compass live), Hexagon NPU (`remoteproc2` + `/dev/fastrpc-cdsp` + `cdsprpcd`), UFS + microSD.
+- **Stage 2 — Full U880 7.4 Kernel Parity (`7.4.0-rc6-tb323fu-t74p`, `boot_t74p.img`, sha256 `a34312ae…`, verified live):**
+  - Config fragment mirrored at `patches/y700-u880-parity.fragment`:
+    - **AppArmor:** `CONFIG_SECURITY_APPARMOR=y` (+ introspect/hash/compressed/paranoid), `CONFIG_LSM="landlock,lockdown,yama,apparmor,integrity,bpf"`, `apparmor=1` in fixed cmdline. Verified live: `/sys/module/apparmor/parameters/enabled = Y`, `/sys/kernel/security/lsm = capability,landlock,yama,apparmor,bpf`.
+    - **Rust + Rust Android Binder:** `CONFIG_RUST=y`, `CONFIG_ANDROID_BINDER_IPC_RUST=y` (C binder was removed in Linux 7.4; verified `nodev binder` in `/proc/filesystems` for Droidloom/Waydroid).
+    - **Hardening:** `# CONFIG_DEVMEM is not set`, `# CONFIG_LEGACY_TIOCSTI is not set`, `# CONFIG_KPROBES is not set`.
+  - **FastRPC NPU leak fix:** Ported `drivers/misc/fastrpc.c` release-path reference-cycle fix from `mainline/kernel/u880-kernel-delta-7.4.patch` (breaks `fl -> fl->pending -> ctx -> fl` cycle and frees remaining maps/mmaps on close).
+  - **AppArmor userspace & profiles:** Installed `apparmor 5.0.2-2`, mirrored u880's `etc/apparmor/parser.conf` and 10 profiles (`NetworkManager`, `pipewire`, `wireplumber`, `sshd`, `sshd-auth`, `sshd-session`, `wpa_supplicant`, `bluetoothd`, `systemd-resolved`, `systemd-timesyncd`) into `tablet-rootfs/etc/apparmor*`, deployed `root:root 644`, enabled `apparmor.service`, and verified `apparmor_parser -r -W` + `aa-status` (55 enforce, 1 complain, 0 denials). Processes will enter enforce mode automatically on next reboot when `apparmor.service` runs at `sysinit.target`.
+
 ## 2026-12-13: SD root verified via kexec, AppArmor alive on cold boot, then t73n in boot_a fails to cold boot — recovery handed over
 
 **CURRENT STATE (read this first):** live `boot_a` = **t73n test image (sha256 7abb9bee…, boots badly, see below)**. The tablet currently does not boot a usable Linux; it loops kernel-text → black, and often ends up in a half-EDL (`05c6:900e`) which LTBox does not accept. **To restore: write `backups/boot_a-t71-2026-12-13.img` to boot_a over EDL with LTBox** (100663296 B exact byte-copy of the working t71 boot_a, sha256 `ebb1e348…` = the known-good image from `Y700/backup-2026-12-11-session2/boot_a-t71-running.img`). Nothing else on disk changed; boot_b/Android untouched. After the write, t71 must come back on `ssh root@192.168.50.141`.
