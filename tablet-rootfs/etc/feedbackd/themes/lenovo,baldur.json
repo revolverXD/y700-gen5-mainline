@@ -1,0 +1,71 @@
+{
+  "name": "lenovo,baldur",
+  "parent-name": "default",
+  "profiles": [
+    {
+      "name": "quiet",
+      "feedbacks": [
+        {
+          "event-name": "key-pressed",
+          "type": "VibraPattern",
+          "magnitudes": [0.45],
+          "durations": [14]
+        },
+        {
+          "event-name": "key-released",
+          "type": "VibraPattern",
+          "magnitudes": [0.20],
+          "durations": [8]
+        },
+        {
+          "event-name": "button-pressed",
+          "type": "VibraPattern",
+          "magnitudes": [0.45],
+          "durations": [14]
+        },
+        {
+          "event-name": "button-released",
+          "type": "VibraPattern",
+          "magnitudes": [0.20],
+          "durations": [8]
+        },
+        {
+          "event-name": "bell-terminal",
+          "type": "VibraPattern",
+          "magnitudes": [0.55],
+          "durations": [35]
+        },
+        {
+          "event-name": "notification-new-generic",
+          "type": "VibraPattern",
+          "magnitudes": [0.60, 0.0, 0.60],
+          "durations": [32, 75, 42]
+        },
+        {
+          "event-name": "message-new-instant",
+          "type": "VibraPattern",
+          "magnitudes": [0.70, 0.0, 0.70],
+          "durations": [35, 65, 45]
+        },
+        {
+          "event-name": "message-sent-instant",
+          "type": "VibraPattern",
+          "magnitudes": [0.35],
+          "durations": [20]
+        },
+        {
+          "event-name": "window-close",
+          "type": "VibraPattern",
+          "magnitudes": [0.30],
+          "durations": [18]
+        },
+        {
+          "event-name": "theme-demo",
+          "type": "VibraPattern",
+          "magnitudes": [0.45, 0.0, 0.80],
+          "durations": [40, 80, 60]
+        }
+      ]
+    }
+  ]
+}

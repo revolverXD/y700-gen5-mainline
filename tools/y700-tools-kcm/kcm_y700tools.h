@@ -52,6 +52,8 @@ class KcmY700Tools : public KQuickConfigModule
     Q_PROPERTY(int flashSavedBrightness READ flashSavedBrightness NOTIFY hardwareChanged)
     Q_PROPERTY(int flashMaxBrightness READ flashMaxBrightness CONSTANT)
     Q_PROPERTY(QString hapticProfile READ hapticProfile NOTIFY hardwareChanged)
+    Q_PROPERTY(int hapticStrength READ hapticStrength NOTIFY hardwareChanged)
+    Q_PROPERTY(QString hapticMotorsText READ hapticMotorsText NOTIFY hardwareChanged)
     Q_PROPERTY(QString usbcRoleText READ usbcRoleText NOTIFY hardwareChanged)
     Q_PROPERTY(QString dpStatusText READ dpStatusText NOTIFY hardwareChanged)
     Q_PROPERTY(QString remoteprocText READ remoteprocText NOTIFY hardwareChanged)
@@ -161,6 +163,8 @@ public:
     int flashSavedBrightness() const { return m_flashSavedBrightness; }
     int flashMaxBrightness() const { return m_flashMaxBrightness; }
     QString hapticProfile() const { return m_hapticProfile; }
+    int hapticStrength() const { return m_hapticStrength; }
+    QString hapticMotorsText() const { return m_hapticMotorsText; }
     QString usbcRoleText() const { return m_usbcRoleText; }
     QString dpStatusText() const { return m_dpStatusText; }
     QString remoteprocText() const { return m_remoteprocText; }
@@ -280,6 +284,9 @@ public:
     Q_INVOKABLE void setFlashBrightness(int val);
     Q_INVOKABLE void toggleFlash(bool enable);
     Q_INVOKABLE void setHapticProfile(const QString &profile);
+    Q_INVOKABLE void setHapticStrength(int pct);
+    Q_INVOKABLE void testHapticMotor(const QString &which);
+    Q_INVOKABLE void testFeedbackEvent(const QString &eventName);
     Q_INVOKABLE void testRumble();
     Q_INVOKABLE void retrainUsbC();
 
@@ -382,6 +389,8 @@ private:
     int m_flashSavedBrightness = 128;
     int m_flashMaxBrightness = 255;
     QString m_hapticProfile = QStringLiteral("full");
+    int m_hapticStrength = 100;
+    QString m_hapticMotorsText = QStringLiteral("Dual 170 Hz LRA (2× AW86937)");
     QString m_usbcRoleText;
     QString m_dpStatusText;
     QString m_remoteprocText;

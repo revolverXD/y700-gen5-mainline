@@ -79,16 +79,16 @@ ColumnLayout {
                 }
             }
 
-            FormCard.FormHeader { title: i18n("Haptics & Vibration") }
+            FormCard.FormHeader { title: i18n("Dual 170 Hz LRA Haptics") }
             FormCard.FormCard {
                 FormCard.FormComboBoxDelegate {
                     text: i18n("Feedbackd Haptic Profile")
-                    description: i18n("ERM vibration motor (pm8xxx_vib_ffmemless)")
+                    description: kcm.hapticMotorsText
                     textRole: "label"
                     valueRole: "val"
                     model: [
                         { val: "full",   label: i18n("Full (OSK & notifications)") },
-                        { val: "quiet",  label: i18n("Quiet (reduced haptics)") },
+                        { val: "quiet",  label: i18n("Quiet (haptics only, no sounds)") },
                         { val: "silent", label: i18n("Silent (vibration off)") }
                     ]
                     currentIndex: {
@@ -102,14 +102,66 @@ ColumnLayout {
 
                 FormCard.FormDelegateSeparator {}
 
-                FormCard.FormButtonDelegate {
-                    text: i18n("Test Vibration")
-                    description: kcm.hapticProfile === "silent"
-                        ? i18n("Silent profile active — vibration muted")
-                        : i18n("Trigger a %1 haptic pulse via y700-rumble", kcm.hapticProfile)
-                    icon.name: "notifications"
-                    trailingLogo.visible: false
-                    onClicked: kcm.testRumble()
+                FormCard.AbstractFormDelegate {
+                    background: null
+                    contentItem: RowLayout {
+                        Layout.fillWidth: true
+                        spacing: Kirigami.Units.smallSpacing
+                        QQC2.Label {
+                            text: i18n("Strength (%1%)", kcm.hapticStrength)
+                            Layout.preferredWidth: Kirigami.Units.gridUnit * 7
+                        }
+                        QQC2.Slider {
+                            Layout.fillWidth: true
+                            from: 0
+                            to: 100
+                            stepSize: 5
+                            value: kcm.hapticStrength
+                            onMoved: kcm.setHapticStrength(Math.round(value))
+                        }
+                    }
+                }
+
+                FormCard.FormDelegateSeparator {}
+
+                FormCard.AbstractFormDelegate {
+                    background: null
+                    contentItem: ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: Kirigami.Units.smallSpacing
+
+                        QQC2.Label {
+                            text: i18n("Test Motors & Feedbackd Theme")
+                            font: Kirigami.Theme.smallFont
+                            opacity: 0.75
+                        }
+
+                        Flow {
+                            Layout.fillWidth: true
+                            spacing: Kirigami.Units.smallSpacing
+
+                            QQC2.Button {
+                                text: i18n("Test Left")
+                                icon.name: "arrow-left"
+                                onClicked: kcm.testHapticMotor("left")
+                            }
+                            QQC2.Button {
+                                text: i18n("Test Right")
+                                icon.name: "arrow-right"
+                                onClicked: kcm.testHapticMotor("right")
+                            }
+                            QQC2.Button {
+                                text: i18n("Test Both")
+                                icon.name: "notifications"
+                                onClicked: kcm.testHapticMotor("both")
+                            }
+                            QQC2.Button {
+                                text: i18n("Test Notification")
+                                icon.name: "dialog-information"
+                                onClicked: kcm.testFeedbackEvent("notification-new-generic")
+                            }
+                        }
+                    }
                 }
             }
         }

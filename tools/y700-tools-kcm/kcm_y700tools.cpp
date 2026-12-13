@@ -9,6 +9,7 @@
 #include <QFile>
 #include <QFileDevice>
 #include <QFileInfo>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QProcess>
@@ -1798,6 +1799,27 @@ void KcmY700Tools::refreshHardware()
         }
     }
 
+    QProcess hapProc;
+    hapProc.start(QStringLiteral("tb323fu-ctl"), {QStringLiteral("--json"), QStringLiteral("haptics")});
+    if (hapProc.waitForFinished(1500) && hapProc.exitCode() == 0) {
+        const QJsonDocument doc = QJsonDocument::fromJson(hapProc.readAllStandardOutput());
+        const QJsonObject hap = doc.object().value(QStringLiteral("Haptics")).toObject();
+        if (!hap.isEmpty()) {
+            m_hapticStrength = qBound(0, hap.value(QStringLiteral("Strength")).toInt(100), 100);
+            QStringList motors;
+            for (const QJsonValue &v : hap.value(QStringLiteral("Motors")).toArray()) {
+                const QString m = v.toString();
+                if (!m.isEmpty()) {
+                    motors.append(m.at(0).toUpper() + m.mid(1));
+                }
+            }
+            const bool fbPresent = !QStandardPaths::findExecutable(QStringLiteral("feedbackd")).isEmpty();
+            m_hapticMotorsText = QStringLiteral("Dual 170 Hz LRA (%1 AW86937) · feedbackd %2")
+                                     .arg(motors.isEmpty() ? QStringLiteral("2×") : motors.join(QStringLiteral(" + ")),
+                                          fbPresent ? QStringLiteral("ready") : QStringLiteral("not installed"));
+        }
+    }
+
     const QString dataRole = readSysfsText(QStringLiteral("/sys/class/typec/port0/data_role"), QStringLiteral("unknown"));
     const QString pwrRole = readSysfsText(QStringLiteral("/sys/class/typec/port0/power_role"), QStringLiteral("unknown"));
     m_usbcRoleText = QStringLiteral("Data: %1 · Power: %2").arg(dataRole, pwrRole);
@@ -1863,6 +1885,44 @@ void KcmY700Tools::setHapticProfile(const QString &profile)
     });
     proc->start(QStringLiteral("gsettings"),
                 {QStringLiteral("set"), QStringLiteral("org.sigxcpu.feedbackd"), QStringLiteral("profile"), profile});
+}
+
+void KcmY700Tools::setHapticStrength(int pct)
+{
+    const int clamped = qBound(0, pct, 100);
+    m_hapticStrength = clamped;
+    Q_EMIT hardwareChanged();
+    auto *proc = new QProcess(this);
+    connect(proc, &QProcess::finished, this, [proc](int, QProcess::ExitStatus) {
+        proc->deleteLater();
+    });
+    proc->start(QStringLiteral("tb323fu-ctl"),
+                {QStringLiteral("haptics"), QStringLiteral("strength"), QString::number(clamped)});
+}
+
+void KcmY700Tools::testHapticMotor(const QString &which)
+{
+    const QString target = pickChoice(
+        which,
+        {QStringLiteral("left"), QStringLiteral("right"), QStringLiteral("both")},
+        QStringLiteral("both"));
+    QProcess::startDetached(QStringLiteral("tb323fu-ctl"),
+                            {QStringLiteral("haptics"), QStringLiteral("test"), target});
+}
+
+void KcmY700Tools::testFeedbackEvent(const QString &eventName)
+{
+    if (m_hapticProfile == QLatin1String("silent")) {
+        m_hardwareStatusText = QStringLiteral("Haptic profile is Silent — feedbackd event muted.");
+        Q_EMIT hardwareChanged();
+        return;
+    }
+    const QString ev = pickChoice(
+        eventName,
+        {QStringLiteral("key-pressed"), QStringLiteral("button-pressed"), QStringLiteral("notification-new-generic"), QStringLiteral("theme-demo")},
+        QStringLiteral("notification-new-generic"));
+    QProcess::startDetached(QStringLiteral("fbcli"),
+                            {QStringLiteral("-E"), ev, QStringLiteral("-t"), QStringLiteral("1")});
 }
 
 void KcmY700Tools::testRumble()
