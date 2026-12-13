@@ -15,7 +15,8 @@ polkit.addRule(function(action, subject) {
             "tb323fu-zram.service",
             "y700-zram.service",
             "y700-sd-retimer.service",
-            "y700-double-tap-wake.service"
+            "y700-double-tap-wake.service",
+            "y700-gyro.service"
         ];
         var allowedVerbs = ["start", "stop", "restart"];
         if (allowedUnits.indexOf(unit) !== -1 && allowedVerbs.indexOf(verb) !== -1) {

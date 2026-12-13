@@ -1,0 +1,12 @@
+[Unit]
+Description=Y700 Gen 5 6-Axis Gyroscope DSU Motion Server (127.0.0.1:26760)
+After=iio-sensor-proxy.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/y700-gyro
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
