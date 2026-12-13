@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Y700 Gen 5 local Whisper.cpp speech-to-text helper (file & live microphone).
+# Usage:
+#   y700-whisper <audio-or-video-file> [extra whisper-cli args...]
+#   y700-whisper mic [seconds] [extra whisper-cli args...]
+set -euo pipefail
+
+WHISPER_DIR="${WHISPER_DIR:-/opt/whisper-y700}"
+WHISPER_BIN="$WHISPER_DIR/bin/whisper-cli"
+MODEL="${Y700_WHISPER_MODEL:-$HOME/models/whisper/ggml-small-q5_1.bin}"
+LANG_CODE="${Y700_WHISPER_LANG:-auto}"
+
+if [[ ! -x "$WHISPER_BIN" ]]; then
+    echo "whisper-cli not found at $WHISPER_BIN" >&2
+    exit 1
+fi
+if [[ ! -f "$MODEL" ]]; then
+    echo "Whisper model not found at $MODEL" >&2
+    exit 1
+fi
+
+export LD_LIBRARY_PATH="$WHISPER_DIR/lib:${LD_LIBRARY_PATH:-}"
+
+if [[ $# -lt 1 ]]; then
+    echo "Usage: y700-whisper <file|mic [seconds]> [extra whisper-cli args...]" >&2
+    exit 2
+fi
+
+TMP_WAV="$(mktemp -t y700-whisper.XXXXXX.wav)"
+trap 'rm -f "$TMP_WAV"' EXIT
+
+if [[ "$1" == "mic" ]]; then
+    shift
+    SECS=5
+    if [[ $# -ge 1 && "$1" =~ ^[0-9]+$ ]]; then
+        SECS="$1"
+        shift
+    fi
+    echo "Recording ${SECS}s from default microphone..." >&2
+    timeout "${SECS}s" pw-record --rate=16000 --channels=1 --format=s16 "$TMP_WAV" 2>/dev/null || true
+    INPUT="$TMP_WAV"
+else
+    SRC="$1"
+    shift
+    if [[ ! -f "$SRC" ]]; then
+        echo "File not found: $SRC" >&2
+        exit 1
+    fi
+    # Convert any audio/video container to 16 kHz mono WAV for whisper-cli
+    ffmpeg -y -hide_banner -loglevel error -i "$SRC" -ar 16000 -ac 1 -c:a pcm_s16le "$TMP_WAV"
+    INPUT="$TMP_WAV"
+fi
+
+exec "$WHISPER_BIN" -m "$MODEL" -l "$LANG_CODE" -t "$(nproc)" -f "$INPUT" "$@"

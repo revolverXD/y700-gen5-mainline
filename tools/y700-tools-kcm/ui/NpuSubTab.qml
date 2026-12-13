@@ -66,7 +66,7 @@ ColumnLayout {
             text: i18n("Validate NPU (QNN HTP)")
             description: kcm.npuActionBusy
                 ? kcm.npuActionLabel
-                : i18n("Verify Hexagon V73 CDSP core and run QNN unit test")
+                : i18n("Verify Hexagon v81 CDSP core and run QNN unit test")
             icon.name: "dialog-ok-apply"
             trailingLogo.visible: false
             enabled: !kcm.npuActionBusy

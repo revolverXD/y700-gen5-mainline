@@ -99,8 +99,64 @@ case "$cmd" in
         fi
         ;;
 
+    download-gemma4-e4b)
+        mkdir -p "$MODELS_DIR"
+        TARGET="$MODELS_DIR/gemma-4-E4B-it-Q4_0.gguf"
+        PART="$TARGET.part"
+        AUTH_ARGS=()
+        if [[ -n "${HF_TOKEN:-}" ]]; then
+            AUTH_ARGS=(-H "Authorization: Bearer $HF_TOKEN")
+        fi
+        URLS=(
+            "https://huggingface.co/ggml-org/gemma-4-E4B-it-GGUF/resolve/main/gemma-4-E4B-it-Q4_0.gguf"
+            "https://huggingface.co/unsloth/gemma-4-E4B-it-GGUF/resolve/main/gemma-4-E4B-it-Q4_0.gguf"
+        )
+        ok=0
+        for url in "${URLS[@]}"; do
+            echo "Trying $url ..."
+            if curl -fL --retry 3 -C - "${AUTH_ARGS[@]}" -o "$PART" "$url"; then
+                mv -f "$PART" "$TARGET"
+                echo "Downloaded Gemma 4 E4B Q4_0 to $TARGET"
+                ok=1
+                break
+            fi
+        done
+        if [[ "$ok" -ne 1 ]]; then
+            echo "Failed to download Gemma 4 E4B Q4_0 from HuggingFace." >&2
+            exit 1
+        fi
+        ;;
+
+    download-qwen3-4b)
+        mkdir -p "$MODELS_DIR"
+        TARGET="$MODELS_DIR/Qwen3-4B-Q4_0.gguf"
+        PART="$TARGET.part"
+        AUTH_ARGS=()
+        if [[ -n "${HF_TOKEN:-}" ]]; then
+            AUTH_ARGS=(-H "Authorization: Bearer $HF_TOKEN")
+        fi
+        URLS=(
+            "https://huggingface.co/unsloth/Qwen3-4B-GGUF/resolve/main/Qwen3-4B-Q4_0.gguf"
+            "https://huggingface.co/Qwen/Qwen3-4B-GGUF/resolve/main/Qwen3-4B-Q4_0.gguf"
+        )
+        ok=0
+        for url in "${URLS[@]}"; do
+            echo "Trying $url ..."
+            if curl -fL --retry 3 -C - "${AUTH_ARGS[@]}" -o "$PART" "$url"; then
+                mv -f "$PART" "$TARGET"
+                echo "Downloaded Qwen3 4B Q4_0 to $TARGET"
+                ok=1
+                break
+            fi
+        done
+        if [[ "$ok" -ne 1 ]]; then
+            echo "Failed to download Qwen3 4B Q4_0 from HuggingFace." >&2
+            exit 1
+        fi
+        ;;
+
     *)
-        echo "Usage: $0 <build-llama|download-gemma4 [models_dir]>" >&2
+        echo "Usage: $0 <build-llama|download-gemma4|download-gemma4-e4b|download-qwen3-4b [models_dir]>" >&2
         exit 2
         ;;
 esac

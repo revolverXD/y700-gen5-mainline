@@ -716,7 +716,7 @@ void KcmY700Tools::refreshNpu()
         const bool cdsprpcdActive = (exitCode == 0 && daemonState == QLatin1String("active"));
         m_npuReady = cdspRunning && devExists && cdsprpcdActive;
         if (m_npuReady) {
-            m_npuStatusText = QStringLiteral("Hexagon V73 (HTP0) · CDSP running · cdsprpcd active");
+            m_npuStatusText = QStringLiteral("Hexagon v81 (HTP0) · CDSP running · cdsprpcd active");
         } else {
             const QString devText = devExists ? QStringLiteral("dev present") : QStringLiteral("/dev/fastrpc-cdsp missing");
             const QString daemonText = cdsprpcdActive
