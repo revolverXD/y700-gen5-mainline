@@ -1,80 +1,218 @@
-#!/usr/bin/env bash
+#!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-# Y700 Gen 5 (TB323FU) NT36536 Double-Tap-to-Wake helper.
-set -euo pipefail
+"""Y700 Gen 5 (TB323FU) NT36536 Double-Tap-to-Wake controller & DPMS wake listener."""
 
-SERVICE_NAME="y700-double-tap-wake.service"
+from __future__ import annotations
 
-find_wakeup_path() {
-    if [[ -e /sys/bus/spi/devices/spi0.0/power/wakeup ]]; then
-        echo "/sys/bus/spi/devices/spi0.0/power/wakeup"
+import os
+import pwd
+import select
+import signal
+import struct
+import subprocess
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+SERVICE_NAME = "y700-double-tap-wake.service"
+BACKLIGHT_POWER = Path("/sys/class/backlight/aw99706-backlight/bl_power")
+INPUT_EVENT_FMT = "llHHI"  # struct input_event on 64-bit Linux (24 bytes)
+INPUT_EVENT_SIZE = struct.calcsize(INPUT_EVENT_FMT)
+EV_KEY = 1
+KEY_WAKEUP = 143
+
+
+def find_wakeup_path() -> Path | None:
+    direct = Path("/sys/bus/spi/devices/spi0.0/power/wakeup")
+    if direct.exists():
+        return direct
+    for mod in Path("/sys/bus/spi/devices").glob("*/modalias"):
+        try:
+            if "NVT-ts-spi" in mod.read_text(encoding="utf-8", errors="ignore"):
+                wp = mod.parent / "power" / "wakeup"
+                if wp.exists():
+                    return wp
+        except OSError:
+            continue
+    return None
+
+
+def find_wake_gesture_event() -> Path | None:
+    for name_file in sorted(Path("/sys/class/input").glob("input*/name")):
+        try:
+            if name_file.read_text(encoding="utf-8", errors="ignore").strip() == "NVTCapacitiveWakeGesture":
+                for ev in name_file.parent.glob("event*"):
+                    dev = Path("/dev/input") / ev.name
+                    if dev.exists():
+                        return dev
+        except OSError:
+            continue
+    return None
+
+
+def write_wakeup(state: str) -> bool:
+    wp = find_wakeup_path()
+    if wp is None:
+        return False
+    try:
+        wp.write_text(state + "\n", encoding="utf-8")
+        return True
+    except OSError:
+        return False
+
+
+def screen_is_off() -> bool:
+    try:
+        return BACKLIGHT_POWER.read_text(encoding="utf-8").strip() != "0"
+    except OSError:
+        return True
+
+
+def find_wayland_session() -> tuple[int, str, str] | None:
+    """Find active (uid, user, wayland_socket) under /run/user."""
+    run_user = Path("/run/user")
+    if not run_user.exists():
+        return None
+    for udir in sorted(run_user.iterdir()):
+        if not udir.name.isdigit():
+            continue
+        uid = int(udir.name)
+        if uid < 1000:
+            continue
+        for sock in sorted(udir.glob("wayland-*")):
+            if sock.name.endswith(".lock"):
+                continue
+            try:
+                user = pwd.getpwuid(uid).pw_name
+            except KeyError:
+                continue
+            return uid, user, sock.name
+    return None
+
+
+def wake_display() -> None:
+    sess = find_wayland_session()
+    if sess is None:
+        return
+    uid, _user, wayland_disp = sess
+    env = {
+        "PATH": "/usr/local/bin:/usr/bin:/bin",
+        "XDG_RUNTIME_DIR": f"/run/user/{uid}",
+        "WAYLAND_DISPLAY": wayland_disp,
+        "DBUS_SESSION_BUS_ADDRESS": f"unix:path=/run/user/{uid}/bus",
+    }
+    try:
+        subprocess.run(
+            ["/usr/bin/kscreen-doctor", "--dpms", "on"],
+            user=uid,
+            group=uid,
+            env=env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=5,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return
+
+
+def cmd_status() -> int:
+    wp = find_wakeup_path()
+    if wp is not None:
+        try:
+            state = wp.read_text(encoding="utf-8").strip()
+        except OSError:
+            state = "unavailable"
+        dev = wp.parent.parent.name
+    else:
+        state = "unavailable"
+        dev = "none"
+    en = "1" if state == "enabled" else "0"
+    svc = "disabled"
+    try:
+        proc = subprocess.run(
+            ["/usr/bin/systemctl", "is-enabled", SERVICE_NAME],
+            capture_output=True,
+            text=True,
+            timeout=2,
+            check=False,
+        )
+        if proc.returncode == 0:
+            svc = "enabled"
+    except (OSError, subprocess.SubprocessError):
+        svc = "unknown"
+    print(f"enabled={en}\nwakeup={state}\ndevice={dev}\nservice={svc}")
+    return 0
+
+
+def run_daemon() -> int:
+    stop_flag = False
+
+    def on_stop(_signum: int, _frame: Any) -> None:
+        nonlocal stop_flag
+        stop_flag = True
+
+    signal.signal(signal.SIGTERM, on_stop)
+    signal.signal(signal.SIGINT, on_stop)
+
+    write_wakeup("enabled")
+    ev_path = find_wake_gesture_event()
+    if ev_path is None:
+        while not stop_flag:
+            time.sleep(2.0)
+        write_wakeup("disabled")
         return 0
-    fi
-    local mod
-    for mod in /sys/bus/spi/devices/*/modalias; do
-        if [[ -r "$mod" ]] && grep -q 'NVT-ts-spi' "$mod" 2>/dev/null; then
-            local wp="${mod%/modalias}/power/wakeup"
-            if [[ -e "$wp" ]]; then
-                echo "$wp"
-                return 0
-            fi
-        fi
-    done
-    return 1
-}
 
-cmd_status() {
-    local wp state en svc dev
-    wp="$(find_wakeup_path || true)"
-    if [[ -n "$wp" && -r "$wp" ]]; then
-        state="$(tr -d '[:space:]' < "$wp")"
-        dev="$(basename "${wp%/power/wakeup}")"
-    else
-        state="unavailable"
-        dev="none"
-    fi
-    if [[ "$state" == "enabled" ]]; then en="1"; else en="0"; fi
-    if systemctl is-enabled --quiet "$SERVICE_NAME" 2>/dev/null; then
-        svc="enabled"
-    else
-        svc="disabled"
-    fi
-    printf 'enabled=%s\nwakeup=%s\ndevice=%s\nservice=%s\n' "$en" "$state" "$dev" "$svc"
-}
+    fd = -1
+    last_wake = 0.0
+    try:
+        fd = os.open(str(ev_path), os.O_RDONLY)
+        while not stop_flag:
+            try:
+                ready, _, _ = select.select([fd], [], [], 1.0)
+            except (InterruptedError, OSError):
+                continue
+            if not ready:
+                continue
+            try:
+                data = os.read(fd, INPUT_EVENT_SIZE)
+            except (InterruptedError, OSError):
+                continue
+            if len(data) != INPUT_EVENT_SIZE:
+                continue
+            _sec, _usec, ev_type, code, value = struct.unpack(INPUT_EVENT_FMT, data)
+            if ev_type == EV_KEY and code == KEY_WAKEUP and value == 1:
+                now = time.monotonic()
+                if (now - last_wake) >= 0.8 and screen_is_off():
+                    wake_display()
+                    last_wake = now
+    finally:
+        if fd >= 0:
+            os.close(fd)
+        write_wakeup("disabled")
+    return 0
 
-write_state() {
-    local target="$1"
-    local wp
-    wp="$(find_wakeup_path || true)"
-    if [[ -z "$wp" || ! -w "$wp" ]]; then
-        echo "Cannot write NT36536 wakeup sysfs (run as root)" >&2
-        exit 1
-    fi
-    printf '%s' "$target" > "$wp"
-}
 
-case "${1:-status}" in
-    status)
-        cmd_status
-        ;;
-    enable|on|1)
-        write_state enabled
-        systemctl enable "$SERVICE_NAME" >/dev/null 2>&1 || true
-        cmd_status
-        ;;
-    disable|off|0)
-        write_state disabled
-        systemctl disable "$SERVICE_NAME" >/dev/null 2>&1 || true
-        cmd_status
-        ;;
-    boot-apply)
-        write_state enabled
-        ;;
-    stop-apply)
-        write_state disabled
-        ;;
-    *)
-        echo "Usage: y700-double-tap-wake <status|enable|disable|boot-apply|stop-apply>" >&2
-        exit 2
-        ;;
-esac
+def main(argv: list[str]) -> int:
+    cmd = argv[1].strip().lower() if len(argv) >= 2 else "status"
+    if cmd == "status":
+        return cmd_status()
+    if cmd == "daemon":
+        return run_daemon()
+    if cmd in ("enable", "on", "1", "boot-apply"):
+        if not write_wakeup("enabled"):
+            print("Cannot write NT36536 wakeup sysfs (run as root)", file=sys.stderr)
+            return 1
+        return cmd_status()
+    if cmd in ("disable", "off", "0", "stop-apply"):
+        if not write_wakeup("disabled"):
+            print("Cannot write NT36536 wakeup sysfs (run as root)", file=sys.stderr)
+            return 1
+        return cmd_status()
+    print("Usage: y700-double-tap-wake <status|daemon|enable|disable>", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv))

@@ -1,12 +1,12 @@
 [Unit]
-Description=Y700 Gen 5 NT36536 Double-Tap-to-Wake
+Description=Y700 Gen 5 NT36536 Double-Tap-to-Wake Listener
 After=systemd-udevd.service
 
 [Service]
-Type=oneshot
-ExecStart=/usr/local/bin/y700-double-tap-wake boot-apply
-ExecStop=/usr/local/bin/y700-double-tap-wake stop-apply
-RemainAfterExit=yes
+Type=simple
+ExecStart=/usr/local/bin/y700-double-tap-wake daemon
+Restart=on-failure
+RestartSec=3
 
 [Install]
 WantedBy=multi-user.target
