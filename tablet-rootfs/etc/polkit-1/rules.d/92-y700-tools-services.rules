@@ -13,7 +13,8 @@ polkit.addRule(function(action, subject) {
             "iio-sensor-proxy.service",
             "droidloomd.service",
             "tb323fu-zram.service",
-            "y700-zram.service"
+            "y700-zram.service",
+            "y700-sd-retimer.service"
         ];
         var allowedVerbs = ["start", "stop", "restart"];
         if (allowedUnits.indexOf(unit) !== -1 && allowedVerbs.indexOf(verb) !== -1) {

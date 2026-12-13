@@ -1,0 +1,164 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Y700 Gen 5 (TB323FU) microSD BH201 202 MHz retimer helper.
+set -euo pipefail
+
+PARAM="/sys/module/sd_retimer_o2/parameters/calibrate"
+DRIVER_DIR="/sys/bus/platform/drivers/sdhci_msm"
+DEV_NAME="8804000.mmc"
+IOS_FILE="/sys/kernel/debug/mmc0/ios"
+STATE_FILE="/run/y700-sd-retimer-state"
+SERVICE_NAME="y700-sd-retimer.service"
+
+is_mounted() {
+    findmnt -rn -o SOURCE 2>/dev/null | grep -q '^/dev/mmcblk0'
+}
+
+read_clock_hz() {
+    if [[ -r "$IOS_FILE" ]]; then
+        awk '/^actual clock:/ { print $3; exit }' "$IOS_FILE" 2>/dev/null || echo "0"
+    elif [[ -r "$STATE_FILE" ]]; then
+        awk -F= '/^clock_hz=/ { print $2; exit }' "$STATE_FILE" 2>/dev/null || echo "0"
+    else
+        echo "0"
+    fi
+}
+
+read_calibrate() {
+    if [[ -r "$PARAM" ]]; then
+        local v
+        v="$(tr -d '[:space:]' < "$PARAM")"
+        if [[ "$v" == "Y" || "$v" == "1" ]]; then
+            echo "1"
+        else
+            echo "0"
+        fi
+    else
+        echo "0"
+    fi
+}
+
+read_card_name() {
+    local name_file
+    for name_file in /sys/bus/mmc/devices/mmc0:*/name; do
+        if [[ -r "$name_file" ]]; then
+            tr -d '[:space:]' < "$name_file"
+            return 0
+        fi
+    done
+    echo "none"
+}
+
+write_state_file() {
+    if [[ $EUID -ne 0 ]]; then
+        return 0
+    fi
+    local clk_hz clk_mhz
+    clk_hz="$(read_clock_hz)"
+    clk_mhz=$(( clk_hz / 1000000 ))
+    printf 'clock_hz=%s\nclock_mhz=%s\n' "$clk_hz" "$clk_mhz" > "$STATE_FILE"
+    chmod 0644 "$STATE_FILE"
+}
+
+rebind_slot() {
+    if [[ ! -d "$DRIVER_DIR/$DEV_NAME" ]]; then
+        return 0
+    fi
+    if is_mounted; then
+        echo "DEFERRED: mmcblk0 is mounted; will apply on next unmount/reinsert or reboot."
+        return 0
+    fi
+    printf '%s' "$DEV_NAME" > "$DRIVER_DIR/unbind"
+    sleep 0.5
+    printf '%s' "$DEV_NAME" > "$DRIVER_DIR/bind"
+
+    local _
+    for _ in $(seq 1 60); do
+        if [[ -b /dev/mmcblk0 && -r "$IOS_FILE" ]]; then
+            sleep 0.4
+            break
+        fi
+        sleep 1
+    done
+}
+
+cmd_status() {
+    local cal clk_hz clk_mhz card mnt svc
+    cal="$(read_calibrate)"
+    clk_hz="$(read_clock_hz)"
+    clk_mhz=$(( clk_hz / 1000000 ))
+    card="$(read_card_name)"
+    if is_mounted; then mnt="1"; else mnt="0"; fi
+    if systemctl is-enabled --quiet "$SERVICE_NAME" 2>/dev/null; then
+        svc="enabled"
+    else
+        svc="disabled"
+    fi
+    printf 'calibrate=%s\nclock_hz=%s\nclock_mhz=%s\ncard=%s\nmounted=%s\nservice=%s\n' \
+        "$cal" "$clk_hz" "$clk_mhz" "$card" "$mnt" "$svc"
+}
+
+cmd_set() {
+    local val="$1"
+    if [[ ! -w "$PARAM" ]]; then
+        echo "Cannot write $PARAM (run as root)" >&2
+        exit 1
+    fi
+    printf '%s' "$val" > "$PARAM"
+    if [[ "$val" == "1" ]]; then
+        systemctl enable "$SERVICE_NAME" >/dev/null 2>&1 || true
+    else
+        systemctl disable "$SERVICE_NAME" >/dev/null 2>&1 || true
+    fi
+    rebind_slot
+    write_state_file
+    cmd_status
+}
+
+cmd_boot_apply() {
+    if [[ ! -w "$PARAM" ]]; then
+        exit 0
+    fi
+    printf '1' > "$PARAM"
+    local clk_hz
+    clk_hz="$(read_clock_hz)"
+    if [[ -b /dev/mmcblk0 ]] && ! is_mounted && (( clk_hz > 0 && clk_hz < 150000000 )); then
+        rebind_slot
+    fi
+    write_state_file
+}
+
+cmd_stop_apply() {
+    if [[ ! -w "$PARAM" ]]; then
+        exit 0
+    fi
+    printf '0' > "$PARAM"
+    local clk_hz
+    clk_hz="$(read_clock_hz)"
+    if [[ -b /dev/mmcblk0 ]] && ! is_mounted && (( clk_hz >= 150000000 )); then
+        rebind_slot
+    fi
+    write_state_file
+}
+
+case "${1:-status}" in
+    status)
+        cmd_status
+        ;;
+    enable|on|1)
+        cmd_set 1
+        ;;
+    disable|off|0)
+        cmd_set 0
+        ;;
+    boot-apply)
+        cmd_boot_apply
+        ;;
+    stop-apply)
+        cmd_stop_apply
+        ;;
+    *)
+        echo "Usage: y700-sd-retimer <status|enable|disable|boot-apply|stop-apply>" >&2
+        exit 2
+        ;;
+esac

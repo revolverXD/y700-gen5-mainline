@@ -197,6 +197,16 @@ ColumnLayout {
                 }
             }
 
+            FormCard.FormHeader { title: i18n("microSD High-Speed Retimer (BH201)") }
+            FormCard.FormCard {
+                FormCard.FormSwitchDelegate {
+                    text: i18n("202 MHz SDR104 Mode (~91 MB/s)")
+                    description: kcm.sdRetimerText
+                    checked: kcm.sdRetimerOn
+                    onToggled: kcm.setSdRetimer(checked)
+                }
+            }
+
             FormCard.FormHeader { title: i18n("Qualcomm DSPs & A/B Boot Slot") }
             FormCard.FormCard {
                 FormCard.FormTextDelegate { text: i18n("Remoteprocs (ADSP / CDSP / WPSS)"); description: kcm.remoteprocText }

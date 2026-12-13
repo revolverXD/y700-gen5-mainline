@@ -58,6 +58,8 @@ class KcmY700Tools : public KQuickConfigModule
     Q_PROPERTY(QString dpStatusText READ dpStatusText NOTIFY hardwareChanged)
     Q_PROPERTY(QString remoteprocText READ remoteprocText NOTIFY hardwareChanged)
     Q_PROPERTY(QString systemInfoText READ systemInfoText NOTIFY hardwareChanged)
+    Q_PROPERTY(bool sdRetimerOn READ sdRetimerOn NOTIFY hardwareChanged)
+    Q_PROPERTY(QString sdRetimerText READ sdRetimerText NOTIFY hardwareChanged)
     Q_PROPERTY(QString hardwareStatusText READ hardwareStatusText NOTIFY hardwareChanged)
     Q_PROPERTY(QVariantMap ledRingState READ ledRingState NOTIFY ledRingChanged)
 
@@ -169,6 +171,8 @@ public:
     QString dpStatusText() const { return m_dpStatusText; }
     QString remoteprocText() const { return m_remoteprocText; }
     QString systemInfoText() const { return m_systemInfoText; }
+    bool sdRetimerOn() const { return m_sdRetimerOn; }
+    QString sdRetimerText() const { return m_sdRetimerText; }
     QString hardwareStatusText() const { return m_hardwareStatusText; }
     QVariantMap ledRingState() const { return m_ledRingState; }
 
@@ -289,6 +293,7 @@ public:
     Q_INVOKABLE void testFeedbackEvent(const QString &eventName);
     Q_INVOKABLE void testRumble();
     Q_INVOKABLE void retrainUsbC();
+    Q_INVOKABLE void setSdRetimer(bool enable);
 
     Q_INVOKABLE void refreshLedRing();
     Q_INVOKABLE void setLedRingPreset(const QString &preset);
@@ -395,6 +400,8 @@ private:
     QString m_dpStatusText;
     QString m_remoteprocText;
     QString m_systemInfoText;
+    bool m_sdRetimerOn = false;
+    QString m_sdRetimerText;
     QString m_hardwareStatusText;
     QVariantMap m_ledRingState;
 

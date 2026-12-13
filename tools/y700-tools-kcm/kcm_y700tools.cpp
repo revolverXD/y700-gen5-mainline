@@ -1847,6 +1847,33 @@ void KcmY700Tools::refreshHardware()
                            .arg(QSysInfo::kernelVersion(),
                                 bootState.isEmpty() ? QStringLiteral("active") : bootState);
 
+    QProcess sdProc;
+    sdProc.start(QStringLiteral("/usr/local/bin/y700-sd-retimer"), {QStringLiteral("status")});
+    if (sdProc.waitForFinished(1500) && sdProc.exitCode() == 0) {
+        QMap<QString, QString> kv;
+        const QString out = QString::fromUtf8(sdProc.readAllStandardOutput());
+        for (const QString &line : out.split(QLatin1Char('\n'), Qt::SkipEmptyParts)) {
+            const int eq = line.indexOf(QLatin1Char('='));
+            if (eq > 0) {
+                kv.insert(line.left(eq).trimmed(), line.mid(eq + 1).trimmed());
+            }
+        }
+        m_sdRetimerOn = (kv.value(QStringLiteral("calibrate")) == QLatin1String("1"));
+        const QString card = kv.value(QStringLiteral("card"), QStringLiteral("none"));
+        const int mhz = kv.value(QStringLiteral("clock_mhz"), QStringLiteral("0")).toInt();
+        const bool mounted = (kv.value(QStringLiteral("mounted")) == QLatin1String("1"));
+        if (card == QLatin1String("none")) {
+            m_sdRetimerText = m_sdRetimerOn
+                ? QStringLiteral("No card inserted · 202 MHz calibration armed")
+                : QStringLiteral("No card inserted · 100 MHz default");
+        } else {
+            const QString clkStr = mhz > 0 ? QStringLiteral("%1 MHz").arg(mhz)
+                                           : (m_sdRetimerOn ? QStringLiteral("202 MHz armed") : QStringLiteral("100 MHz"));
+            m_sdRetimerText = QStringLiteral("%1 · %2 · %3")
+                                  .arg(card, clkStr, mounted ? QStringLiteral("Mounted") : QStringLiteral("Unmounted"));
+        }
+    }
+
     Q_EMIT hardwareChanged();
 }
 
@@ -1957,6 +1984,31 @@ void KcmY700Tools::retrainUsbC()
         proc->deleteLater();
     });
     proc->start(QStringLiteral("systemctl"), {QStringLiteral("start"), QStringLiteral("y700-usb-ss-retrain.service")});
+}
+
+void KcmY700Tools::setSdRetimer(bool enable)
+{
+    m_hardwareStatusText = enable
+        ? QStringLiteral("Calibrating microSD BH201 retimer for 202 MHz…")
+        : QStringLiteral("Switching microSD back to 100 MHz default…");
+    Q_EMIT hardwareChanged();
+    auto *proc = new QProcess(this);
+    proc->setProcessChannelMode(QProcess::MergedChannels);
+    connect(proc, &QProcess::finished, this, [this, proc, enable](int exitCode, QProcess::ExitStatus) {
+        if (exitCode == 0) {
+            m_hardwareStatusText = enable
+                ? QStringLiteral("microSD 202 MHz retimer enabled (takes effect immediately when unmounted, or on next reinsert/boot).")
+                : QStringLiteral("microSD 202 MHz retimer disabled (100 MHz default).");
+        } else {
+            m_hardwareStatusText = QStringLiteral("microSD retimer switch failed: %1")
+                                       .arg(QString::fromUtf8(proc->readAllStandardOutput()).trimmed());
+        }
+        refreshHardware();
+        proc->deleteLater();
+    });
+    proc->start(QStringLiteral("systemctl"),
+                {enable ? QStringLiteral("start") : QStringLiteral("stop"),
+                 QStringLiteral("y700-sd-retimer.service")});
 }
 
 // --- Hardware: AW22127 RGB LED Ring ---
