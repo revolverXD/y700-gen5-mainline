@@ -1635,6 +1635,9 @@ void KcmY700Tools::refreshDisplaySensors()
         }
     }
 
+    m_doubleTapWakeOn = (readSysfsText(QStringLiteral("/sys/bus/spi/devices/spi0.0/power/wakeup"))
+                         == QLatin1String("enabled"));
+
     Q_EMIT displayChanged();
     Q_EMIT sensorsChanged();
     Q_EMIT audioChanged();
@@ -1648,6 +1651,20 @@ void KcmY700Tools::setRefreshRate(int hz)
         proc->deleteLater();
     });
     proc->start(QStringLiteral("/usr/local/bin/y700-refresh-rate"), {QStringLiteral("set"), QString::number(hz)});
+}
+
+void KcmY700Tools::setDoubleTapWake(bool enable)
+{
+    m_doubleTapWakeOn = enable;
+    Q_EMIT displayChanged();
+    auto *proc = new QProcess(this);
+    connect(proc, &QProcess::finished, this, [this, proc](int, QProcess::ExitStatus) {
+        refreshDisplaySensors();
+        proc->deleteLater();
+    });
+    proc->start(QStringLiteral("systemctl"),
+                {enable ? QStringLiteral("start") : QStringLiteral("stop"),
+                 QStringLiteral("y700-double-tap-wake.service")});
 }
 
 void KcmY700Tools::setAutoBrightness(bool enable)

@@ -72,6 +72,16 @@ ColumnLayout {
                 }
             }
 
+            FormCard.FormHeader { title: i18n("Wake Gestures") }
+            FormCard.FormCard {
+                FormCard.FormSwitchDelegate {
+                    text: i18n("Double-Tap to Wake (NT36536)")
+                    description: i18n("Wake the tablet by double-tapping the screen (NVTCapacitiveWakeGesture · takes effect next time the display sleeps)")
+                    checked: kcm.doubleTapWakeOn
+                    onToggled: kcm.setDoubleTapWake(checked)
+                }
+            }
+
             FormCard.FormHeader { title: i18n("Ambient Light Auto-Brightness") }
             FormCard.FormCard {
                 FormCard.FormSwitchDelegate {

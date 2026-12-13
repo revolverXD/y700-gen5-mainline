@@ -1,0 +1,80 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Y700 Gen 5 (TB323FU) NT36536 Double-Tap-to-Wake helper.
+set -euo pipefail
+
+SERVICE_NAME="y700-double-tap-wake.service"
+
+find_wakeup_path() {
+    if [[ -e /sys/bus/spi/devices/spi0.0/power/wakeup ]]; then
+        echo "/sys/bus/spi/devices/spi0.0/power/wakeup"
+        return 0
+    fi
+    local mod
+    for mod in /sys/bus/spi/devices/*/modalias; do
+        if [[ -r "$mod" ]] && grep -q 'NVT-ts-spi' "$mod" 2>/dev/null; then
+            local wp="${mod%/modalias}/power/wakeup"
+            if [[ -e "$wp" ]]; then
+                echo "$wp"
+                return 0
+            fi
+        fi
+    done
+    return 1
+}
+
+cmd_status() {
+    local wp state en svc dev
+    wp="$(find_wakeup_path || true)"
+    if [[ -n "$wp" && -r "$wp" ]]; then
+        state="$(tr -d '[:space:]' < "$wp")"
+        dev="$(basename "${wp%/power/wakeup}")"
+    else
+        state="unavailable"
+        dev="none"
+    fi
+    if [[ "$state" == "enabled" ]]; then en="1"; else en="0"; fi
+    if systemctl is-enabled --quiet "$SERVICE_NAME" 2>/dev/null; then
+        svc="enabled"
+    else
+        svc="disabled"
+    fi
+    printf 'enabled=%s\nwakeup=%s\ndevice=%s\nservice=%s\n' "$en" "$state" "$dev" "$svc"
+}
+
+write_state() {
+    local target="$1"
+    local wp
+    wp="$(find_wakeup_path || true)"
+    if [[ -z "$wp" || ! -w "$wp" ]]; then
+        echo "Cannot write NT36536 wakeup sysfs (run as root)" >&2
+        exit 1
+    fi
+    printf '%s' "$target" > "$wp"
+}
+
+case "${1:-status}" in
+    status)
+        cmd_status
+        ;;
+    enable|on|1)
+        write_state enabled
+        systemctl enable "$SERVICE_NAME" >/dev/null 2>&1 || true
+        cmd_status
+        ;;
+    disable|off|0)
+        write_state disabled
+        systemctl disable "$SERVICE_NAME" >/dev/null 2>&1 || true
+        cmd_status
+        ;;
+    boot-apply)
+        write_state enabled
+        ;;
+    stop-apply)
+        write_state disabled
+        ;;
+    *)
+        echo "Usage: y700-double-tap-wake <status|enable|disable|boot-apply|stop-apply>" >&2
+        exit 2
+        ;;
+esac

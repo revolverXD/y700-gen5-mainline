@@ -32,6 +32,7 @@ class KcmY700Tools : public KQuickConfigModule
 
     // Display & Sensors
     Q_PROPERTY(int refreshRate READ refreshRate NOTIFY displayChanged)
+    Q_PROPERTY(bool doubleTapWakeOn READ doubleTapWakeOn NOTIFY displayChanged)
     Q_PROPERTY(bool autoBrightnessOn READ autoBrightnessOn NOTIFY displayChanged)
     Q_PROPERTY(QString luxText READ luxText NOTIFY displayChanged)
     Q_PROPERTY(bool oskAutoHideOn READ oskAutoHideOn NOTIFY displayChanged)
@@ -148,6 +149,7 @@ public:
     QString zramSize() const { return m_zramSize; }
 
     int refreshRate() const { return m_refreshRate; }
+    bool doubleTapWakeOn() const { return m_doubleTapWakeOn; }
     bool autoBrightnessOn() const { return m_autoBrightnessOn; }
     QString luxText() const { return m_luxText; }
     bool oskAutoHideOn() const { return m_oskAutoHideOn; }
@@ -275,6 +277,7 @@ public:
 
     Q_INVOKABLE void refreshDisplaySensors();
     Q_INVOKABLE void setRefreshRate(int hz);
+    Q_INVOKABLE void setDoubleTapWake(bool enable);
     Q_INVOKABLE void setAutoBrightness(bool enable);
     Q_INVOKABLE void setOskAutoHide(bool enable);
     Q_INVOKABLE void setHallLid(bool enable);
@@ -380,6 +383,7 @@ private:
     QString m_zramSize = QStringLiteral("6G");
 
     int m_refreshRate = 60;
+    bool m_doubleTapWakeOn = false;
     bool m_autoBrightnessOn = true;
     QString m_luxText = QStringLiteral("—");
     bool m_oskAutoHideOn = false;
