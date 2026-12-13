@@ -1,0 +1,15 @@
+{
+    "KPackageStructure": "KPackage/GenericQML",
+    "KPlugin": {
+        "Authors": [
+            {
+                "Name": "Y700 Mainline"
+            }
+        ],
+        "Description": "Toggle NT36536 Double-Tap-to-Wake on the Y700 Gen 5",
+        "Icon": "input-touchscreen",
+        "Id": "org.y700.quicksetting.doubletapwake",
+        "License": "GPL-2.0-or-later",
+        "Name": "Double-Tap Wake"
+    }
+}
