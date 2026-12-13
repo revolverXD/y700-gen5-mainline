@@ -1,0 +1,15 @@
+{
+    "KPackageStructure": "KPackage/GenericQML",
+    "KPlugin": {
+        "Authors": [
+            {
+                "Name": "Y700 Mainline"
+            }
+        ],
+        "Description": "Control the Y700 Gen 5 RGB LED Ring presets, brightness, and auto-rules",
+        "Icon": "preferences-desktop-color",
+        "Id": "org.y700.quicksetting.ledring",
+        "License": "GPL-2.0-or-later",
+        "Name": "RGB Ring"
+    }
+}

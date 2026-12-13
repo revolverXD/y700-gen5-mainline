@@ -25,10 +25,15 @@ ColumnLayout {
             if (currentIndex !== 1) {
                 kcm.clearHardwareStatus()
             }
-            kcm.refreshHardware()
+            if (currentIndex === 2) {
+                kcm.refreshLedRing()
+            } else {
+                kcm.refreshHardware()
+            }
         }
         QQC2.TabButton { text: i18n("Torch & Haptics") }
         QQC2.TabButton { text: i18n("USB-C & System") }
+        QQC2.TabButton { text: i18n("RGB Ring") }
     }
 
     StackLayout {
@@ -154,6 +159,252 @@ ColumnLayout {
                         kcm.refreshHardware()
                         kcm.refreshBattery()
                     }
+                }
+            }
+        }
+
+        // Sub-tab 2: AW22127 RGB Ring Light
+        ColumnLayout {
+            spacing: 0
+
+            readonly property var ring: kcm.ledRingState || ({})
+            readonly property string curPreset: ring.preset || "charge"
+            readonly property string effPreset: ring.effective_preset || curPreset
+            readonly property string effReason: ring.reason || "manual"
+            readonly property string curColor: ring.color || "#3c78ff"
+            readonly property int curBrightness: ring.brightness !== undefined ? Number(ring.brightness) : 140
+            readonly property int curSpeed: ring.speed !== undefined ? Number(ring.speed) : 4000
+            readonly property bool autoRules: ring.auto_rules !== undefined ? Boolean(ring.auto_rules) : true
+            readonly property bool ruleMedia: ring.rule_media_audio !== undefined ? Boolean(ring.rule_media_audio) : true
+            readonly property bool ruleGaming: ring.rule_gaming_rgb !== undefined ? Boolean(ring.rule_gaming_rgb) : true
+            readonly property bool chargeOverride: ring.charge_override !== undefined ? Boolean(ring.charge_override) : true
+            readonly property bool offWithScreen: ring.off_with_screen !== undefined ? Boolean(ring.off_with_screen) : true
+            readonly property bool daemonRunning: ring.daemon_running !== undefined ? Boolean(ring.daemon_running) : false
+
+            readonly property var presetModel: [
+                { id: "off", label: i18n("Off"), desc: i18n("Completely dark · overrides auto-rules and charging halo") },
+                { id: "constant", label: i18n("Constant"), desc: i18n("Solid static glow in your selected color") },
+                { id: "pulsing", label: i18n("Pulsing"), desc: i18n("Smooth breathing pulse animation") },
+                { id: "wave", label: i18n("Wave"), desc: i18n("Rotating chase wave around the rear ring") },
+                { id: "gaming", label: i18n("Gaming RGB"), desc: i18n("Fast RGB rainbow cycle for gaming") },
+                { id: "audio", label: i18n("Audio Visualizer"), desc: i18n("PipeWire audio-reactive colors & brightness") },
+                { id: "charge", label: i18n("Charge Halo"), desc: i18n("Battery and charging status indicator") }
+            ]
+
+            readonly property var colorSwatches: [
+                { name: "Legion Blue", hex: "#3c78ff" },
+                { name: "Cyan", hex: "#00d4ff" },
+                { name: "Emerald", hex: "#00e676" },
+                { name: "Crimson", hex: "#ff2a55" },
+                { name: "Amber", hex: "#ffab00" },
+                { name: "Violet", hex: "#9d4edd" },
+                { name: "White", hex: "#ffffff" }
+            ]
+
+            FormCard.FormHeader { title: i18n("RGB Ring Status") }
+            FormCard.FormCard {
+                FormCard.FormTextDelegate {
+                    text: i18n("Active Mode")
+                    description: {
+                        const modeStr = effPreset.toUpperCase()
+                        const triggerStr = effReason === "manual"
+                            ? i18n("Manual preset")
+                            : i18n("Auto-rule triggered by %1", effReason)
+                        const daemonStr = daemonRunning ? i18n("Daemon active") : i18n("Daemon stopped")
+                        return modeStr + " · " + triggerStr + " · " + daemonStr
+                    }
+                }
+                FormCard.FormDelegateSeparator {}
+                FormCard.AbstractFormDelegate {
+                    background: null
+                    contentItem: RowLayout {
+                        Layout.fillWidth: true
+                        spacing: Kirigami.Units.smallSpacing
+                        QQC2.Button {
+                            text: i18n("Test Pulse")
+                            icon.name: "preferences-desktop-color"
+                            onClicked: kcm.pulseLedRing(curColor, 2)
+                        }
+                        QQC2.Button {
+                            text: i18n("Refresh")
+                            icon.name: "view-refresh"
+                            onClicked: kcm.refreshLedRing()
+                        }
+                        Item { Layout.fillWidth: true }
+                    }
+                }
+            }
+
+            FormCard.FormHeader { title: i18n("Presets") }
+            FormCard.FormCard {
+                Repeater {
+                    model: presetModel
+                    delegate: ColumnLayout {
+                        required property var modelData
+                        required property int index
+                        Layout.fillWidth: true
+                        spacing: 0
+
+                        FormCard.FormDelegateSeparator { visible: index > 0 }
+                        FormCard.FormRadioDelegate {
+                            text: modelData.label
+                            description: modelData.desc
+                            checked: curPreset === modelData.id
+                            onClicked: kcm.setLedRingPreset(modelData.id)
+                        }
+                    }
+                }
+            }
+
+            FormCard.FormHeader { title: i18n("Color, Brightness & Speed") }
+            FormCard.FormCard {
+                FormCard.AbstractFormDelegate {
+                    background: null
+                    contentItem: ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: Kirigami.Units.smallSpacing
+
+                        QQC2.Label {
+                            text: i18n("Accent Color (%1)", curColor)
+                        }
+
+                        Flow {
+                            Layout.fillWidth: true
+                            spacing: Kirigami.Units.smallSpacing
+
+                            Repeater {
+                                model: colorSwatches
+                                delegate: QQC2.Button {
+                                    required property var modelData
+                                    implicitWidth: Kirigami.Units.gridUnit * 2.4
+                                    implicitHeight: Kirigami.Units.gridUnit * 2.0
+                                    checkable: true
+                                    checked: curColor.toLowerCase() === modelData.hex.toLowerCase()
+                                    onClicked: kcm.setLedRingColor(modelData.hex)
+                                    contentItem: Rectangle {
+                                        radius: Kirigami.Units.smallSpacing
+                                        color: modelData.hex
+                                        border.width: parent.checked ? 2 : 1
+                                        border.color: parent.checked ? Kirigami.Theme.highlightColor : Kirigami.Theme.disabledTextColor
+                                    }
+                                    QQC2.ToolTip.visible: hovered
+                                    QQC2.ToolTip.text: modelData.name
+                                }
+                            }
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: Kirigami.Units.smallSpacing
+                            QQC2.TextField {
+                                id: hexColorInput
+                                Layout.fillWidth: true
+                                placeholderText: "#3c78ff"
+                                text: curColor
+                                maximumLength: 7
+                            }
+                            QQC2.Button {
+                                text: i18n("Apply")
+                                onClicked: kcm.setLedRingColor(hexColorInput.text.trim())
+                            }
+                        }
+                    }
+                }
+
+                FormCard.FormDelegateSeparator {}
+
+                FormCard.AbstractFormDelegate {
+                    background: null
+                    contentItem: RowLayout {
+                        Layout.fillWidth: true
+                        spacing: Kirigami.Units.smallSpacing
+                        QQC2.Label {
+                            text: i18n("Brightness")
+                            Layout.minimumWidth: Kirigami.Units.gridUnit * 5
+                        }
+                        QQC2.Slider {
+                            id: ringBrightSlider
+                            Layout.fillWidth: true
+                            from: 10
+                            to: 255
+                            stepSize: 5
+                            value: curBrightness
+                            onMoved: kcm.setLedRingBrightness(Math.round(value))
+                        }
+                        QQC2.Label {
+                            text: Math.round((ringBrightSlider.value / 255.0) * 100) + "%"
+                            Layout.minimumWidth: Kirigami.Units.gridUnit * 3
+                            horizontalAlignment: Text.AlignRight
+                        }
+                    }
+                }
+
+                FormCard.FormDelegateSeparator {}
+
+                FormCard.AbstractFormDelegate {
+                    background: null
+                    contentItem: RowLayout {
+                        Layout.fillWidth: true
+                        spacing: Kirigami.Units.smallSpacing
+                        QQC2.Label {
+                            text: i18n("Speed")
+                            Layout.minimumWidth: Kirigami.Units.gridUnit * 5
+                        }
+                        QQC2.Slider {
+                            id: ringSpeedSlider
+                            Layout.fillWidth: true
+                            from: 1000
+                            to: 12000
+                            stepSize: 250
+                            value: Math.min(12000, Math.max(1000, curSpeed))
+                            onMoved: kcm.setLedRingSpeed(Math.round(value))
+                        }
+                        QQC2.Label {
+                            text: (ringSpeedSlider.value / 1000.0).toFixed(1) + "s"
+                            Layout.minimumWidth: Kirigami.Units.gridUnit * 3
+                            horizontalAlignment: Text.AlignRight
+                        }
+                    }
+                }
+            }
+
+            FormCard.FormHeader { title: i18n("Automatic Rules & Hardware") }
+            FormCard.FormCard {
+                FormCard.FormSwitchDelegate {
+                    text: i18n("Enable Automatic Rules")
+                    description: i18n("Dynamically switch ring mode based on running apps (never overrides manual Off)")
+                    checked: autoRules
+                    onToggled: kcm.setLedRingRule("auto", checked)
+                }
+                FormCard.FormDelegateSeparator {}
+                FormCard.FormSwitchDelegate {
+                    text: i18n("Media & Audio → Audio Visualizer")
+                    description: i18n("Switch to audio-reactive ring when mpv, VLC, or active audio playback is detected")
+                    enabled: autoRules
+                    checked: ruleMedia
+                    onToggled: kcm.setLedRingRule("media", checked)
+                }
+                FormCard.FormDelegateSeparator {}
+                FormCard.FormSwitchDelegate {
+                    text: i18n("Gaming → Gaming RGB")
+                    description: i18n("Switch to fast Gaming RGB rainbow when Steam games or gamescope are running")
+                    enabled: autoRules
+                    checked: ruleGaming
+                    onToggled: kcm.setLedRingRule("gaming", checked)
+                }
+                FormCard.FormDelegateSeparator {}
+                FormCard.FormSwitchDelegate {
+                    text: i18n("Charging Status Override")
+                    description: i18n("Show charging color while plugged in (disabled automatically in Off and Audio modes)")
+                    checked: chargeOverride
+                    onToggled: kcm.setLedRingRule("charge-override", checked)
+                }
+                FormCard.FormDelegateSeparator {}
+                FormCard.FormSwitchDelegate {
+                    text: i18n("Turn Off With Screen")
+                    description: i18n("Turn off the LED ring while the display is asleep")
+                    checked: offWithScreen
+                    onToggled: kcm.setLedRingRule("off-with-screen", checked)
                 }
             }
         }

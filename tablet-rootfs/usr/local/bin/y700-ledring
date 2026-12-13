@@ -1,0 +1,692 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Y700 Gen 5 (TB323FU) AW22127 RGB LED Ring controller & context-rule daemon."""
+
+from __future__ import annotations
+
+import array
+import json
+import math
+import os
+import re
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+TB323FU_CTL = "/usr/bin/tb323fu-ctl"
+PAREC = "/usr/bin/parec"
+PACTL = "/usr/bin/pactl"
+
+PRESETS = ("off", "charge", "constant", "pulsing", "wave", "gaming", "audio")
+CYCLE_ORDER = ("off", "constant", "pulsing", "wave", "gaming", "audio", "charge")
+
+MEDIA_PROCS = frozenset({
+    "mpv",
+    "vlc",
+    "celluloid",
+    "haruna",
+    "kodi",
+    "kodi.bin",
+    "elisa",
+    "spotify",
+    "amberol",
+    "lollypop",
+})
+
+HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
+
+DEFAULT_CONFIG: dict[str, Any] = {
+    "preset": "charge",
+    "color": "#3c78ff",
+    "brightness": 140,
+    "speed": 4000,
+    "auto_rules": True,
+    "rule_media_audio": True,
+    "rule_gaming_rgb": True,
+    "charge_override": True,
+    "off_with_screen": True,
+    "notify_pulse": False,
+}
+
+# Audio visualizer discrete tiers (threshold_rms_norm, hex_color, brightness_scale).
+# Discrete tiers + 0.42s cooldown avoid spamming AW22127 (~45ms program restart blink).
+AUDIO_TIERS = (
+    (0.015, "#1a3a8a", 0.30),  # quiet / low ambient
+    (0.055, "#00b4d8", 0.50),  # soft cyan
+    (0.120, "#00e676", 0.68),  # medium emerald
+    (0.220, "#ffb300", 0.85),  # energetic amber
+    (0.350, "#ff2a85", 1.00),  # peak magenta-red
+)
+
+
+def config_path() -> Path:
+    cfg_home = os.environ.get("XDG_CONFIG_HOME")
+    base = Path(cfg_home) if cfg_home else Path.home() / ".config"
+    return base / "y700" / "ledring.json"
+
+
+def runtime_dir() -> Path:
+    rdir = os.environ.get("XDG_RUNTIME_DIR")
+    if rdir:
+        return Path(rdir)
+    return Path(f"/run/user/{os.getuid()}")
+
+
+def state_path() -> Path:
+    return runtime_dir() / "y700-ledring-state.json"
+
+
+def pid_path() -> Path:
+    return runtime_dir() / "y700-ledring.pid"
+
+
+def clamp_int(val: Any, lo: int, hi: int, default: int) -> int:
+    try:
+        num = int(val)
+    except (TypeError, ValueError):
+        return default
+    return max(lo, min(hi, num))
+
+
+def normalize_color(val: Any, default: str = "#3c78ff") -> str:
+    if isinstance(val, str):
+        s = val.strip()
+        if not s.startswith("#") and len(s) == 6:
+            s = "#" + s
+        if HEX_COLOR_RE.match(s):
+            return s.lower()
+    return default
+
+
+def sanitize_config(raw: dict[str, Any]) -> dict[str, Any]:
+    cfg = dict(DEFAULT_CONFIG)
+    preset = str(raw.get("preset", cfg["preset"])).strip().lower()
+    if preset in PRESETS:
+        cfg["preset"] = preset
+    cfg["color"] = normalize_color(raw.get("color"), cfg["color"])
+    cfg["brightness"] = clamp_int(raw.get("brightness"), 10, 255, cfg["brightness"])
+    cfg["speed"] = clamp_int(raw.get("speed"), 1000, 20000, cfg["speed"])
+    for key in (
+        "auto_rules",
+        "rule_media_audio",
+        "rule_gaming_rgb",
+        "charge_override",
+        "off_with_screen",
+        "notify_pulse",
+    ):
+        if key in raw:
+            cfg[key] = bool(raw[key])
+    return cfg
+
+
+def load_config() -> dict[str, Any]:
+    path = config_path()
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            return sanitize_config(data)
+    except (OSError, ValueError):
+        return dict(DEFAULT_CONFIG)
+    return dict(DEFAULT_CONFIG)
+
+
+def atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def save_config(cfg: dict[str, Any]) -> dict[str, Any]:
+    clean = sanitize_config(cfg)
+    atomic_write_json(config_path(), clean)
+    return clean
+
+
+def run_ctl(*args: str) -> tuple[bool, str]:
+    try:
+        proc = subprocess.run(
+            [TB323FU_CTL, "ledring", *args],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        return proc.returncode == 0, (proc.stdout or proc.stderr).strip()
+    except (OSError, subprocess.SubprocessError) as exc:
+        return False, str(exc)
+
+
+def daemon_pid() -> int | None:
+    try:
+        pid = int(pid_path().read_text(encoding="utf-8").strip())
+        os.kill(pid, 0)
+        return pid
+    except (OSError, ValueError):
+        return None
+
+
+def signal_daemon() -> bool:
+    pid = daemon_pid()
+    if pid is None:
+        return False
+    try:
+        os.kill(pid, signal.SIGHUP)
+        return True
+    except OSError:
+        return False
+
+
+def detect_context_rule(cfg: dict[str, Any]) -> tuple[str, str]:
+    """Return (effective_preset, reason) based on config and running apps."""
+    base = cfg["preset"]
+    if base == "off":
+        return "off", "manual"
+    if not cfg.get("auto_rules", True):
+        return base, "manual"
+
+    gaming_hit = False
+    media_hit: str | None = None
+
+    check_gaming = bool(cfg.get("rule_gaming_rgb", True))
+    check_media = bool(cfg.get("rule_media_audio", True))
+
+    if check_gaming or check_media:
+        try:
+            proc_entries = os.listdir("/proc")
+        except OSError:
+            proc_entries = []
+
+        for entry in proc_entries:
+            if not entry.isdigit():
+                continue
+            pdir = Path("/proc") / entry
+            try:
+                comm = (pdir / "comm").read_text(encoding="utf-8", errors="ignore").strip().lower()
+            except OSError:
+                continue
+
+            if check_gaming and comm == "gamescope":
+                gaming_hit = True
+                break
+
+            if check_media and media_hit is None and comm in MEDIA_PROCS:
+                media_hit = comm
+
+            if check_gaming and not gaming_hit and comm in ("reaper", "steam", "pressure-vessel", "wine64-preloader"):
+                try:
+                    cmdline = (pdir / "cmdline").read_bytes().decode("utf-8", errors="ignore")
+                except OSError:
+                    continue
+                if "SteamLaunch" in cmdline and "AppId=" in cmdline:
+                    gaming_hit = True
+                    break
+
+    if gaming_hit:
+        return "gaming", "gaming"
+
+    if media_hit:
+        return "audio", media_hit
+
+    if check_media and has_active_audio_playback():
+        return "audio", "audio"
+
+    return base, "manual"
+
+
+def has_active_audio_playback() -> bool:
+    """Detect active uncorked real-app PipeWire/PulseAudio playback streams."""
+    try:
+        proc = subprocess.run(
+            [PACTL, "list", "sink-inputs"],
+            capture_output=True,
+            text=True,
+            timeout=2,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    if proc.returncode != 0:
+        return False
+
+    ignored_prefixes = ("effect_output.", "effect_input.", "loopback.", "droidloom.")
+
+    def is_real_playing(has_blk: bool, is_corked: bool, app: str, node: str) -> bool:
+        if not has_blk or is_corked:
+            return False
+        if any(node.startswith(pfx) for pfx in ignored_prefixes):
+            return False
+        return bool(app)
+
+    corked = True
+    has_block = False
+    app_name = ""
+    node_name = ""
+    for line in proc.stdout.splitlines():
+        s = line.strip()
+        if s.startswith("Sink Input #"):
+            if is_real_playing(has_block, corked, app_name, node_name):
+                return True
+            has_block = True
+            corked = True
+            app_name = ""
+            node_name = ""
+        elif s.startswith("Corked:"):
+            corked = s.endswith("yes")
+        elif s.startswith("application.name ="):
+            app_name = s.split("=", 1)[1].strip().strip('"')
+        elif s.startswith("node.name ="):
+            node_name = s.split("=", 1)[1].strip().strip('"')
+    return is_real_playing(has_block, corked, app_name, node_name)
+
+
+def apply_static_preset(effective: str, cfg: dict[str, Any]) -> None:
+    """Apply a non-audio-loop preset directly via tb323fu-ctl."""
+    color = cfg["color"]
+    brightness = str(cfg["brightness"])
+    speed = str(cfg["speed"])
+    off_with_screen = "on" if cfg.get("off_with_screen", True) else "off"
+    notify_pulse = "on" if cfg.get("notify_pulse", False) else "off"
+
+    if effective == "off":
+        run_ctl("charge-override", "off")
+        run_ctl("notify", "off")
+        run_ctl("off")
+        return
+
+    charge_override = "on" if cfg.get("charge_override", True) else "off"
+    run_ctl("off-with-screen", off_with_screen)
+    run_ctl("notify", notify_pulse)
+    run_ctl("brightness", brightness)
+
+    if effective == "charge":
+        run_ctl("charge-override", charge_override)
+        run_ctl("charge")
+    elif effective == "constant":
+        run_ctl("charge-override", charge_override)
+        run_ctl("color", color)
+        run_ctl("solid")
+    elif effective == "pulsing":
+        run_ctl("charge-override", charge_override)
+        run_ctl("color", color)
+        run_ctl("speed", speed)
+        run_ctl("breathe")
+    elif effective == "wave":
+        run_ctl("charge-override", charge_override)
+        run_ctl("color", color)
+        run_ctl("speed", speed)
+        run_ctl("chase")
+    elif effective == "gaming":
+        run_ctl("charge-override", charge_override)
+        gaming_speed = str(min(cfg["speed"], 2200))
+        run_ctl("speed", gaming_speed)
+        run_ctl("rainbow")
+    elif effective == "audio":
+        # Initial calm state; daemon's audio visualizer loop drives dynamic updates.
+        run_ctl("charge-override", "off")
+        run_ctl("color", color)
+        run_ctl("solid")
+
+
+def write_state(cfg: dict[str, Any], effective: str, reason: str, running: bool) -> dict[str, Any]:
+    state = dict(cfg)
+    state["effective_preset"] = effective
+    state["reason"] = reason
+    state["daemon_running"] = running
+    state["updated_at"] = int(time.time())
+    try:
+        atomic_write_json(state_path(), state)
+    except OSError:
+        pass
+    return state
+
+
+def read_status() -> dict[str, Any]:
+    cfg = load_config()
+    running = daemon_pid() is not None
+    if running:
+        try:
+            st = json.loads(state_path().read_text(encoding="utf-8"))
+            if isinstance(st, dict):
+                merged = dict(cfg)
+                merged["effective_preset"] = st.get("effective_preset", cfg["preset"])
+                merged["reason"] = st.get("reason", "manual")
+                merged["daemon_running"] = True
+                return merged
+        except (OSError, ValueError):
+            pass
+    effective, reason = detect_context_rule(cfg)
+    st = dict(cfg)
+    st["effective_preset"] = effective
+    st["reason"] = reason
+    st["daemon_running"] = running
+    return st
+
+
+class AudioVisualizer:
+    """PipeWire audio monitor reader that updates AW22127 conservatively."""
+
+    def __init__(self) -> None:
+        self.proc: subprocess.Popen[bytes] | None = None
+        self.smoothed_rms = 0.0
+        self.last_tier = -2
+        self.last_update = 0.0
+        self.silence_since = 0.0
+
+    def start(self, cfg: dict[str, Any]) -> None:
+        if self.proc is not None and self.proc.poll() is None:
+            return
+        self.stop()
+        self.smoothed_rms = 0.0
+        self.last_tier = -2
+        self.last_update = 0.0
+        self.silence_since = time.monotonic()
+        run_ctl("charge-override", "off")
+        run_ctl("off-with-screen", "on" if cfg.get("off_with_screen", True) else "off")
+        run_ctl("color", cfg["color"])
+        run_ctl("brightness", str(max(15, int(cfg["brightness"] * 0.30))))
+        run_ctl("solid")
+        try:
+            self.proc = subprocess.Popen(
+                [
+                    PAREC,
+                    "--raw",
+                    "--rate=16000",
+                    "--channels=1",
+                    "--format=s16le",
+                    "--latency-msec=125",
+                    "-d",
+                    "@DEFAULT_MONITOR@",
+                ],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+            )
+        except OSError:
+            self.proc = None
+
+    def stop(self) -> None:
+        if self.proc is not None:
+            try:
+                self.proc.terminate()
+                self.proc.wait(timeout=1.0)
+            except (OSError, subprocess.SubprocessError):
+                try:
+                    self.proc.kill()
+                except OSError:
+                    pass
+            self.proc = None
+
+    def step(self, cfg: dict[str, Any]) -> None:
+        """Read one ~125ms audio block and update LED ring if tier changed."""
+        if self.proc is None or self.proc.stdout is None or self.proc.poll() is not None:
+            self.start(cfg)
+            if self.proc is None or self.proc.stdout is None:
+                time.sleep(0.3)
+                return
+
+        # 16000 Hz * 2 bytes/sample * 0.125 s = 4000 bytes
+        chunk = self.proc.stdout.read(4000)
+        if not chunk or len(chunk) < 2:
+            self.stop()
+            time.sleep(0.25)
+            return
+
+        samples = array.array("h")
+        samples.frombytes(chunk[: len(chunk) - (len(chunk) % 2)])
+        if not samples:
+            return
+
+        sum_sq = sum(s * s for s in samples)
+        rms = math.sqrt(sum_sq / len(samples)) / 32768.0
+        # Fast attack, gentle decay
+        alpha = 0.55 if rms > self.smoothed_rms else 0.25
+        self.smoothed_rms = alpha * rms + (1.0 - alpha) * self.smoothed_rms
+
+        now = time.monotonic()
+        tier = -1
+        for idx, (thresh, _, _) in enumerate(AUDIO_TIERS):
+            if self.smoothed_rms >= thresh:
+                tier = idx
+
+        if tier < 0:
+            if self.silence_since == 0.0:
+                self.silence_since = now
+            # Settle to calm base color after 1.8s of silence
+            if self.last_tier != -1 and (now - self.silence_since) >= 1.8 and (now - self.last_update) >= 0.42:
+                dim_b = max(12, int(cfg["brightness"] * 0.25))
+                run_ctl("color", cfg["color"])
+                run_ctl("brightness", str(dim_b))
+                self.last_tier = -1
+                self.last_update = now
+            return
+
+        self.silence_since = 0.0
+        if tier != self.last_tier and (now - self.last_update) >= 0.42:
+            _, color, scale = AUDIO_TIERS[tier]
+            lvl = max(18, min(255, int(cfg["brightness"] * scale)))
+            run_ctl("color", color)
+            run_ctl("brightness", str(lvl))
+            self.last_tier = tier
+            self.last_update = now
+
+
+def run_daemon() -> int:
+    stop_flag = False
+    reload_flag = True
+
+    def on_stop(_signum: int, _frame: Any) -> None:
+        nonlocal stop_flag
+        stop_flag = True
+
+    def on_reload(_signum: int, _frame: Any) -> None:
+        nonlocal reload_flag
+        reload_flag = True
+
+    signal.signal(signal.SIGTERM, on_stop)
+    signal.signal(signal.SIGINT, on_stop)
+    signal.signal(signal.SIGHUP, on_reload)
+
+    pfile = pid_path()
+    pfile.parent.mkdir(parents=True, exist_ok=True)
+    pfile.write_text(f"{os.getpid()}\n", encoding="utf-8")
+
+    vis = AudioVisualizer()
+    last_applied: tuple[str, str, int, int, bool, bool, bool] | None = None
+    last_rule_check = 0.0
+    cfg = load_config()
+    effective, reason = detect_context_rule(cfg)
+
+    try:
+        while not stop_flag:
+            now = time.monotonic()
+            if reload_flag or (now - last_rule_check) >= 1.5:
+                cfg = load_config()
+                effective, reason = detect_context_rule(cfg)
+                reload_flag = False
+                last_rule_check = now
+
+                sig = (
+                    effective,
+                    cfg["color"],
+                    cfg["brightness"],
+                    cfg["speed"],
+                    bool(cfg["charge_override"]),
+                    bool(cfg["off_with_screen"]),
+                    bool(cfg["notify_pulse"]),
+                )
+                if sig != last_applied:
+                    if effective == "audio":
+                        vis.start(cfg)
+                    else:
+                        vis.stop()
+                        apply_static_preset(effective, cfg)
+                    last_applied = sig
+                write_state(cfg, effective, reason, running=True)
+
+            if effective == "audio":
+                vis.step(cfg)
+            else:
+                time.sleep(0.25)
+    finally:
+        vis.stop()
+        try:
+            pfile.unlink(missing_ok=True)
+        except OSError:
+            pass
+    return 0
+
+
+def apply_and_notify(cfg: dict[str, Any]) -> dict[str, Any]:
+    effective, reason = detect_context_rule(cfg)
+    if signal_daemon():
+        # Give daemon a brief moment to apply & refresh state file
+        time.sleep(0.12)
+        return read_status()
+    apply_static_preset(effective, cfg)
+    return write_state(cfg, effective, reason, running=False)
+
+
+def parse_bool(val: str) -> bool | None:
+    low = val.strip().lower()
+    if low in ("1", "on", "true", "yes", "enable", "enabled"):
+        return True
+    if low in ("0", "off", "false", "no", "disable", "disabled"):
+        return False
+    return None
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) < 2:
+        print(
+            "Usage: y700-ledring <status [--json]|set-preset <name>|cycle|set-color <#RRGGBB>|"
+            "set-brightness <10..255>|set-speed <1000..20000>|"
+            "set-rule <auto|media|gaming|charge-override|off-with-screen|notify> <on|off>|"
+            "pulse [#RRGGBB] [count]|apply|daemon>",
+            file=sys.stderr,
+        )
+        return 2
+
+    cmd = argv[1].strip().lower()
+
+    if cmd == "daemon":
+        return run_daemon()
+
+    if cmd == "status":
+        st = read_status()
+        if "--json" in argv[2:]:
+            print(json.dumps(st, sort_keys=True))
+        else:
+            print(
+                f"preset={st['preset']} effective={st['effective_preset']} "
+                f"reason={st['reason']} color={st['color']} brightness={st['brightness']} "
+                f"speed={st['speed']} auto_rules={st['auto_rules']} daemon={st['daemon_running']}"
+            )
+        return 0
+
+    if cmd == "apply":
+        cfg = load_config()
+        st = apply_and_notify(cfg)
+        print(json.dumps(st, sort_keys=True))
+        return 0
+
+    if cmd == "set-preset":
+        if len(argv) < 3 or argv[2].strip().lower() not in PRESETS:
+            print(f"Invalid preset. Valid: {', '.join(PRESETS)}", file=sys.stderr)
+            return 2
+        cfg = load_config()
+        cfg["preset"] = argv[2].strip().lower()
+        cfg = save_config(cfg)
+        st = apply_and_notify(cfg)
+        print(json.dumps(st, sort_keys=True))
+        return 0
+
+    if cmd == "cycle":
+        cfg = load_config()
+        cur = cfg["preset"]
+        idx = CYCLE_ORDER.index(cur) if cur in CYCLE_ORDER else 0
+        cfg["preset"] = CYCLE_ORDER[(idx + 1) % len(CYCLE_ORDER)]
+        cfg = save_config(cfg)
+        st = apply_and_notify(cfg)
+        print(json.dumps(st, sort_keys=True))
+        return 0
+
+    if cmd == "set-color":
+        if len(argv) < 3:
+            print("Missing color (#RRGGBB)", file=sys.stderr)
+            return 2
+        raw = argv[2].strip()
+        if not raw.startswith("#") and len(raw) == 6:
+            raw = "#" + raw
+        if not HEX_COLOR_RE.match(raw):
+            print("Invalid hex color (expected #RRGGBB)", file=sys.stderr)
+            return 2
+        cfg = load_config()
+        cfg["color"] = raw.lower()
+        cfg = save_config(cfg)
+        st = apply_and_notify(cfg)
+        print(json.dumps(st, sort_keys=True))
+        return 0
+
+    if cmd == "set-brightness":
+        if len(argv) < 3:
+            print("Missing brightness (10..255)", file=sys.stderr)
+            return 2
+        cfg = load_config()
+        cfg["brightness"] = clamp_int(argv[2], 10, 255, cfg["brightness"])
+        cfg = save_config(cfg)
+        st = apply_and_notify(cfg)
+        print(json.dumps(st, sort_keys=True))
+        return 0
+
+    if cmd == "set-speed":
+        if len(argv) < 3:
+            print("Missing speed (1000..20000)", file=sys.stderr)
+            return 2
+        cfg = load_config()
+        cfg["speed"] = clamp_int(argv[2], 1000, 20000, cfg["speed"])
+        cfg = save_config(cfg)
+        st = apply_and_notify(cfg)
+        print(json.dumps(st, sort_keys=True))
+        return 0
+
+    if cmd == "set-rule":
+        rule_map = {
+            "auto": "auto_rules",
+            "media": "rule_media_audio",
+            "gaming": "rule_gaming_rgb",
+            "charge-override": "charge_override",
+            "off-with-screen": "off_with_screen",
+            "notify": "notify_pulse",
+        }
+        if len(argv) < 4 or argv[2].strip().lower() not in rule_map:
+            print(f"Invalid rule. Valid: {', '.join(rule_map)}", file=sys.stderr)
+            return 2
+        bval = parse_bool(argv[3])
+        if bval is None:
+            print("Invalid boolean (use on/off)", file=sys.stderr)
+            return 2
+        cfg = load_config()
+        cfg[rule_map[argv[2].strip().lower()]] = bval
+        cfg = save_config(cfg)
+        st = apply_and_notify(cfg)
+        print(json.dumps(st, sort_keys=True))
+        return 0
+
+    if cmd == "pulse":
+        color = normalize_color(argv[2], load_config()["color"]) if len(argv) >= 3 else load_config()["color"]
+        count = str(clamp_int(argv[3], 1, 10, 2)) if len(argv) >= 4 else "2"
+        ok, out = run_ctl("pulse", color, count)
+        if not ok:
+            print(out, file=sys.stderr)
+            return 1
+        return 0
+
+    print(f"Unknown command: {cmd}", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv))

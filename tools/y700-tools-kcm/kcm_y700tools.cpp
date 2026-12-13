@@ -123,6 +123,7 @@ KcmY700Tools::KcmY700Tools(QObject *parent, const KPluginMetaData &metaData)
     refreshDisplaySensors();
     refreshAudio();
     refreshHardware();
+    refreshLedRing();
     refreshNpu();
     refreshServices();
     refreshCompat();
@@ -188,6 +189,8 @@ void KcmY700Tools::consumeInitialTab(int *mainTab, int *subTab)
         *mainTab = 4; *subTab = 0;
     } else if (val == QLatin1String("usbc") || val == QLatin1String("system")) {
         *mainTab = 4; *subTab = 1;
+    } else if (val == QLatin1String("ledring") || val == QLatin1String("rgb") || val == QLatin1String("ring")) {
+        *mainTab = 4; *subTab = 2;
     } else if (val == QLatin1String("npu") || val == QLatin1String("llm") || val == QLatin1String("ai")) {
         *mainTab = 5; *subTab = 0;
     } else if (val == QLatin1String("droidloom") || val == QLatin1String("waydroid") || val == QLatin1String("android")) {
@@ -1894,6 +1897,65 @@ void KcmY700Tools::retrainUsbC()
         proc->deleteLater();
     });
     proc->start(QStringLiteral("systemctl"), {QStringLiteral("start"), QStringLiteral("y700-usb-ss-retrain.service")});
+}
+
+// --- Hardware: AW22127 RGB LED Ring ---
+
+void KcmY700Tools::runLedRingCmd(const QStringList &args)
+{
+    auto *proc = new QProcess(this);
+    connect(proc, &QProcess::finished, this, [this, proc](int exitCode, QProcess::ExitStatus) {
+        const QByteArray out = proc->readAllStandardOutput().trimmed();
+        if (exitCode == 0 && out.startsWith('{')) {
+            const QJsonDocument doc = QJsonDocument::fromJson(out);
+            if (doc.isObject()) {
+                m_ledRingState = doc.object().toVariantMap();
+                Q_EMIT ledRingChanged();
+            }
+        }
+        proc->deleteLater();
+    });
+    proc->start(QStringLiteral("/usr/local/bin/y700-ledring"), args);
+}
+
+void KcmY700Tools::refreshLedRing()
+{
+    runLedRingCmd({QStringLiteral("status"), QStringLiteral("--json")});
+}
+
+void KcmY700Tools::setLedRingPreset(const QString &preset)
+{
+    runLedRingCmd({QStringLiteral("set-preset"), preset});
+}
+
+void KcmY700Tools::setLedRingColor(const QString &color)
+{
+    runLedRingCmd({QStringLiteral("set-color"), color});
+}
+
+void KcmY700Tools::setLedRingBrightness(int val)
+{
+    runLedRingCmd({QStringLiteral("set-brightness"), QString::number(qBound(10, val, 255))});
+}
+
+void KcmY700Tools::setLedRingSpeed(int ms)
+{
+    runLedRingCmd({QStringLiteral("set-speed"), QString::number(qBound(1000, ms, 20000))});
+}
+
+void KcmY700Tools::setLedRingRule(const QString &rule, bool enable)
+{
+    runLedRingCmd({QStringLiteral("set-rule"), rule, enable ? QStringLiteral("on") : QStringLiteral("off")});
+}
+
+void KcmY700Tools::pulseLedRing(const QString &color, int count)
+{
+    auto *proc = new QProcess(this);
+    connect(proc, &QProcess::finished, this, [proc](int, QProcess::ExitStatus) {
+        proc->deleteLater();
+    });
+    proc->start(QStringLiteral("/usr/local/bin/y700-ledring"),
+                {QStringLiteral("pulse"), color, QString::number(qBound(1, count, 10))});
 }
 
 // --- Services: Droidloom + Managed Services ---
