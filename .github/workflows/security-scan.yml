@@ -1,0 +1,51 @@
+name: Security & Leaks Scan
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  leaks-and-static-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Gitleaks secret scan
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Install bandit & shellcheck
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq shellcheck
+          pip install --quiet bandit
+
+      - name: Bandit Python security scan (-ll)
+        run: |
+          mapfile -t py_files < <(
+            find tablet-rootfs tools -type f \( -name '*.py' -o -executable \) 2>/dev/null \
+              | while read -r f; do
+                  case "$f" in
+                    *.py) echo "$f" ;;
+                    *) head -n1 "$f" 2>/dev/null | grep -qE '^#!.*python' && echo "$f" || true ;;
+                  esac
+                done
+          )
+          if [ "${#py_files[@]}" -gt 0 ]; then
+            bandit -ll -q "${py_files[@]}"
+          fi
+
+      - name: ShellCheck (-S warning)
+        run: |
+          mapfile -t sh_files < <(
+            find tablet-rootfs/usr/local/bin scripts -maxdepth 2 -type f 2>/dev/null \
+              | while read -r f; do
+                  head -n1 "$f" 2>/dev/null | grep -qE '^#!.*(ba)?sh' && echo "$f" || true
+                done
+          )
+          if [ "${#sh_files[@]}" -gt 0 ]; then
+            shellcheck -S warning "${sh_files[@]}"
+          fi

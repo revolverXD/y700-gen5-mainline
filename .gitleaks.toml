@@ -1,0 +1,11 @@
+title = "y700-gen5 gitleaks config"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Exclude gitignored upstream clone and local backup dumps from directory scans"
+paths = [
+  '''(^|/)tb323fu-linux/''',
+  '''(^|/)backups/''',
+]

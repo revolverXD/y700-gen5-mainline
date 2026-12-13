@@ -1,5 +1,31 @@
-backups/
-tb323fu-linux/
+# Whitelist: only our own sources, configs, patches, and notes.
+# Kernel trees, build outputs, boot/partition images, backups, vendor firmware,
+# photos, logs, and private keys stay out.
+/*
+!/.gitignore
+!/.gitleaks.toml
+!/NOTES.md
+!/README.md
+!/AGENT.md
+!/y700_u880_gap.md
+!/patches/
+!/scripts/
+!/tablet-rootfs/
+!/tools/
+!/.github/
+
+# Keep build artifacts, images, firmware, and secrets out of whitelisted dirs
+*.o
+*.ko
+*.so
+*.mod
+*.mod.c
+*.cmd
+modules.order
+Module.symvers
+.tmp_versions/
+build/
+__pycache__/
 *.img
 *.bak
 *.bin
@@ -7,4 +33,3 @@ tb323fu-linux/
 *.mbn
 *.key
 id_ed25519*
-__pycache__/
