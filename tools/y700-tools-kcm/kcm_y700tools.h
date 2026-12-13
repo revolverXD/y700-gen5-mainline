@@ -62,6 +62,7 @@ class KcmY700Tools : public KQuickConfigModule
     Q_PROPERTY(QString sdRetimerText READ sdRetimerText NOTIFY hardwareChanged)
     Q_PROPERTY(QString hardwareStatusText READ hardwareStatusText NOTIFY hardwareChanged)
     Q_PROPERTY(QVariantMap ledRingState READ ledRingState NOTIFY ledRingChanged)
+    Q_PROPERTY(QString ledRingStatusText READ ledRingStatusText NOTIFY ledRingChanged)
 
     // Services: Droidloom + managed services
     Q_PROPERTY(bool droidloomOn READ droidloomOn NOTIFY servicesChanged)
@@ -175,6 +176,7 @@ public:
     QString sdRetimerText() const { return m_sdRetimerText; }
     QString hardwareStatusText() const { return m_hardwareStatusText; }
     QVariantMap ledRingState() const { return m_ledRingState; }
+    QString ledRingStatusText() const { return m_ledRingStatusText; }
 
     bool droidloomOn() const { return m_droidloomOn; }
     bool droidloomBusy() const { return m_droidloomBusy; }
@@ -301,7 +303,9 @@ public:
     Q_INVOKABLE void setLedRingBrightness(int val);
     Q_INVOKABLE void setLedRingSpeed(int ms);
     Q_INVOKABLE void setLedRingRule(const QString &rule, bool enable);
+    Q_INVOKABLE void setLedRingRulePreset(const QString &rule, const QString &preset);
     Q_INVOKABLE void pulseLedRing(const QString &color, int count);
+    Q_INVOKABLE void clearLedRingStatus();
 
     Q_INVOKABLE void refreshServices();
     Q_INVOKABLE void setDroidloom(bool enable);
@@ -404,6 +408,7 @@ private:
     QString m_sdRetimerText;
     QString m_hardwareStatusText;
     QVariantMap m_ledRingState;
+    QString m_ledRingStatusText;
 
     bool m_droidloomOn = false;
     bool m_droidloomBusy = false;

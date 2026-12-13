@@ -2060,14 +2060,38 @@ void KcmY700Tools::setLedRingRule(const QString &rule, bool enable)
     runLedRingCmd({QStringLiteral("set-rule"), rule, enable ? QStringLiteral("on") : QStringLiteral("off")});
 }
 
+void KcmY700Tools::setLedRingRulePreset(const QString &rule, const QString &preset)
+{
+    runLedRingCmd({QStringLiteral("set-rule-preset"), rule, preset});
+}
+
 void KcmY700Tools::pulseLedRing(const QString &color, int count)
 {
+    const QString useColor = color.trimmed().isEmpty() ? QStringLiteral("#3c78ff") : color.trimmed();
+    m_ledRingStatusText = QStringLiteral("Sending test pulse (%1)…").arg(useColor);
+    Q_EMIT ledRingChanged();
     auto *proc = new QProcess(this);
-    connect(proc, &QProcess::finished, this, [proc](int, QProcess::ExitStatus) {
+    proc->setProcessChannelMode(QProcess::MergedChannels);
+    connect(proc, &QProcess::finished, this, [this, proc, useColor](int exitCode, QProcess::ExitStatus) {
+        if (exitCode == 0) {
+            m_ledRingStatusText = QStringLiteral("Test pulse sent (%1).").arg(useColor);
+        } else {
+            m_ledRingStatusText = QStringLiteral("Pulse failed: %1")
+                                      .arg(QString::fromUtf8(proc->readAllStandardOutput()).trimmed());
+        }
+        Q_EMIT ledRingChanged();
         proc->deleteLater();
     });
     proc->start(QStringLiteral("/usr/local/bin/y700-ledring"),
-                {QStringLiteral("pulse"), color, QString::number(qBound(1, count, 10))});
+                {QStringLiteral("pulse"), useColor, QString::number(qBound(1, count, 10))});
+}
+
+void KcmY700Tools::clearLedRingStatus()
+{
+    if (!m_ledRingStatusText.isEmpty()) {
+        m_ledRingStatusText.clear();
+        Q_EMIT ledRingChanged();
+    }
 }
 
 // --- Services: Droidloom + Managed Services ---

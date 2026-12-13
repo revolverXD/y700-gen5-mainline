@@ -45,7 +45,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "speed": 4000,
     "auto_rules": True,
     "rule_media_audio": True,
+    "rule_media_preset": "audio",
     "rule_gaming_rgb": True,
+    "rule_gaming_preset": "gaming",
     "charge_override": True,
     "off_with_screen": True,
     "notify_pulse": False,
@@ -119,6 +121,10 @@ def sanitize_config(raw: dict[str, Any]) -> dict[str, Any]:
     ):
         if key in raw:
             cfg[key] = bool(raw[key])
+    for rkey in ("rule_media_preset", "rule_gaming_preset"):
+        val = str(raw.get(rkey, cfg[rkey])).strip().lower()
+        if val in PRESETS:
+            cfg[rkey] = val
     return cfg
 
 
@@ -226,13 +232,13 @@ def detect_context_rule(cfg: dict[str, Any]) -> tuple[str, str]:
                     break
 
     if gaming_hit:
-        return "gaming", "gaming"
+        return cfg.get("rule_gaming_preset", "gaming"), "gaming"
 
     if media_hit:
-        return "audio", media_hit
+        return cfg.get("rule_media_preset", "audio"), media_hit
 
     if check_media and has_active_audio_playback():
-        return "audio", "audio"
+        return cfg.get("rule_media_preset", "audio"), "audio"
 
     return base, "manual"
 
@@ -670,6 +676,25 @@ def main(argv: list[str]) -> int:
             return 2
         cfg = load_config()
         cfg[rule_map[argv[2].strip().lower()]] = bval
+        cfg = save_config(cfg)
+        st = apply_and_notify(cfg)
+        print(json.dumps(st, sort_keys=True))
+        return 0
+
+    if cmd == "set-rule-preset":
+        rp_map = {
+            "media": "rule_media_preset",
+            "gaming": "rule_gaming_preset",
+        }
+        if len(argv) < 4 or argv[2].strip().lower() not in rp_map:
+            print("Invalid rule. Valid: media, gaming", file=sys.stderr)
+            return 2
+        target_preset = argv[3].strip().lower()
+        if target_preset not in PRESETS:
+            print(f"Invalid preset. Valid: {', '.join(PRESETS)}", file=sys.stderr)
+            return 2
+        cfg = load_config()
+        cfg[rp_map[argv[2].strip().lower()]] = target_preset
         cfg = save_config(cfg)
         st = apply_and_notify(cfg)
         print(json.dumps(st, sort_keys=True))
