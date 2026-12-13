@@ -289,6 +289,42 @@ def has_active_audio_playback() -> bool:
     return is_real_playing(has_block, corked, app_name, node_name)
 
 
+def read_battery_info() -> tuple[int, bool]:
+    """Return (battery_percent, usb_online) from power_supply sysfs."""
+    pct = 50
+    usb_online = False
+    cap_path = Path("/sys/class/power_supply/qcom-battmgr-bat/capacity")
+    usb_path = Path("/sys/class/power_supply/qcom-battmgr-usb/online")
+    try:
+        pct = clamp_int(cap_path.read_text(encoding="utf-8").strip(), 0, 100, 50)
+    except OSError:
+        pass
+    try:
+        usb_online = usb_path.read_text(encoding="utf-8").strip() == "1"
+    except OSError:
+        pass
+    return pct, usb_online
+
+
+def charge_level_color(pct: int) -> str:
+    """Map battery percentage to 4-tier indicator color."""
+    if pct <= 15:
+        return "#ff1e1e"  # Red (0-15%)
+    if pct <= 50:
+        return "#ff7a00"  # Orange (16-50%)
+    if pct <= 80:
+        return "#00e676"  # Green (51-80%)
+    return "#3c78ff"      # Blue (81-100%)
+
+
+def should_show_charge_halo(effective: str, cfg: dict[str, Any], usb_online: bool) -> bool:
+    if effective == "charge":
+        return True
+    if effective in ("off", "audio"):
+        return False
+    return bool(cfg.get("charge_override", True)) and usb_online
+
+
 def apply_static_preset(effective: str, cfg: dict[str, Any]) -> None:
     """Apply a non-audio-loop preset directly via tb323fu-ctl."""
     color = cfg["color"]
@@ -303,36 +339,35 @@ def apply_static_preset(effective: str, cfg: dict[str, Any]) -> None:
         run_ctl("off")
         return
 
-    charge_override = "on" if cfg.get("charge_override", True) else "off"
+    # y700-ledring owns the 4-tier battery color halo; disable helper's built-in override.
+    run_ctl("charge-override", "off")
     run_ctl("off-with-screen", off_with_screen)
     run_ctl("notify", notify_pulse)
     run_ctl("brightness", brightness)
 
-    if effective == "charge":
-        run_ctl("charge-override", charge_override)
-        run_ctl("charge")
-    elif effective == "constant":
-        run_ctl("charge-override", charge_override)
+    pct, usb_online = read_battery_info()
+    if should_show_charge_halo(effective, cfg, usb_online):
+        run_ctl("color", charge_level_color(pct))
+        run_ctl("solid")
+        return
+
+    if effective == "constant":
         run_ctl("color", color)
         run_ctl("solid")
     elif effective == "pulsing":
-        run_ctl("charge-override", charge_override)
         run_ctl("color", color)
         run_ctl("speed", speed)
         run_ctl("breathe")
     elif effective == "wave":
-        run_ctl("charge-override", charge_override)
         run_ctl("color", color)
         run_ctl("speed", speed)
         run_ctl("chase")
     elif effective == "gaming":
-        run_ctl("charge-override", charge_override)
         gaming_speed = str(min(cfg["speed"], 2200))
         run_ctl("speed", gaming_speed)
         run_ctl("rainbow")
     elif effective == "audio":
         # Initial calm state; daemon's audio visualizer loop drives dynamic updates.
-        run_ctl("charge-override", "off")
         run_ctl("color", color)
         run_ctl("solid")
 
@@ -500,7 +535,7 @@ def run_daemon() -> int:
     pfile.write_text(f"{os.getpid()}\n", encoding="utf-8")
 
     vis = AudioVisualizer()
-    last_applied: tuple[str, str, int, int, bool, bool, bool] | None = None
+    last_applied: tuple[str, str, int, int, bool, bool, bool, str] | None = None
     last_rule_check = 0.0
     cfg = load_config()
     effective, reason = detect_context_rule(cfg)
@@ -514,6 +549,9 @@ def run_daemon() -> int:
                 reload_flag = False
                 last_rule_check = now
 
+                pct, usb_online = read_battery_info()
+                charge_col = charge_level_color(pct) if should_show_charge_halo(effective, cfg, usb_online) else ""
+
                 sig = (
                     effective,
                     cfg["color"],
@@ -522,6 +560,7 @@ def run_daemon() -> int:
                     bool(cfg["charge_override"]),
                     bool(cfg["off_with_screen"]),
                     bool(cfg["notify_pulse"]),
+                    charge_col,
                 )
                 if sig != last_applied:
                     if effective == "audio":

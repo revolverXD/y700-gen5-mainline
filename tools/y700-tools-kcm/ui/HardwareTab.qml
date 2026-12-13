@@ -362,7 +362,7 @@ ColumnLayout {
                 FormCard.FormDelegateSeparator {}
                 FormCard.FormRadioDelegate {
                     text: i18n("Charge Halo")
-                    description: i18n("Battery and charging status indicator")
+                    description: i18n("Battery level color: 0–15% Red · 16–50% Orange · 51–80% Green · 81%+ Blue")
                     checked: ledRingTab.curPreset === "charge"
                     onClicked: kcm.setLedRingPreset("charge")
                 }
