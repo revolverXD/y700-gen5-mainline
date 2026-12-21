@@ -76,7 +76,15 @@ The kernel (**`7.4.0-tb323fu-t74f`**) is built on upstream `torvalds/linux` **`v
    - **Kernel hardening** (`CONFIG_DEVMEM=n`, `CONFIG_LEGACY_TIOCSTI=n`, `CONFIG_KPROBES=n`).
 
 ### Automated Kernel Releases
-GitHub Actions ([.github/workflows/build-kernel-release.yml](.github/workflows/build-kernel-release.yml)) checks upstream `torvalds/stable` Linux `v7.4*` tags every 6 hours (and supports manual `workflow_dispatch`), builds `7.4.*-tb323fu-t74f` with `kernel/tb323fu-kernel-delta-7.4.patch`, `patches/kernel-7.4-qcom-iris-vaapi.patch`, `patches/y700-u880-parity.fragment`, out-of-tree `aw882xx`, and a **firmware-free** multiboot initramfs, validates zero vendor firmware blobs via [scripts/package-kernel-release.sh](scripts/package-kernel-release.sh), and publishes `Image`, `Image.gz`, DTB, stripped modules, `.config`, and `SHA256SUMS` to GitHub Releases.
+GitHub Actions ([.github/workflows/build-kernel-release.yml](.github/workflows/build-kernel-release.yml)) checks upstream `torvalds/stable` Linux `v7.4*` tags every 6 hours (and supports manual `workflow_dispatch`), builds `7.4.*-tb323fu-t74f` with `kernel/tb323fu-kernel-delta-7.4.patch`, `patches/kernel-7.4-qcom-iris-vaapi.patch`, `patches/y700-u880-parity.fragment`, out-of-tree `aw882xx`, and a **firmware-free** multiboot initramfs, validates zero vendor firmware blobs via [scripts/package-kernel-release.sh](scripts/package-kernel-release.sh), and publishes `Image`, `Image.gz`, DTB, stripped modules, `.config`, and `SHA256SUMS` to [GitHub Releases](https://github.com/revolverXD/y700-gen5-mainline/releases).
+
+To repack a released kernel `Image` locally into a bootable `boot_a` image using your own stock `boot_b.img` backup (zero proprietary blobs are redistributed):
+```bash
+REL="https://github.com/revolverXD/y700-gen5-mainline/releases/download/kernel-7.4.0-tb323fu-t74f"
+curl -fLO "$REL/SHA256SUMS" -fLO "$REL/Image-7.4.0-tb323fu-t74f"
+sha256sum -c --ignore-missing SHA256SUMS
+python3 tb323fu-linux/tools/boot-repack-kernel.py stock_boot_b.img Image-7.4.0-tb323fu-t74f boot_7.4.0-tb323fu-t74f.img
+```
 
 ### Security & Leaks Scan
 Run [scripts/security-scan.sh](scripts/security-scan.sh) (also enforced in CI via [.github/workflows/security-scan.yml](.github/workflows/security-scan.yml)) to verify:
