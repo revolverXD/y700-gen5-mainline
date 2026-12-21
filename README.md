@@ -75,6 +75,9 @@ The kernel (**`7.4.0-tb323fu-t74f`**) is built on upstream `torvalds/linux` **`v
    - **Rust + Rust Android Binder** (`CONFIG_RUST=y`, `CONFIG_ANDROID_BINDER_IPC_RUST=y`, required in Linux 7.4 after C binder removal).
    - **Kernel hardening** (`CONFIG_DEVMEM=n`, `CONFIG_LEGACY_TIOCSTI=n`, `CONFIG_KPROBES=n`).
 
+### Automated Kernel Releases
+GitHub Actions ([.github/workflows/build-kernel-release.yml](.github/workflows/build-kernel-release.yml)) checks upstream `torvalds/stable` Linux `v7.4*` tags every 6 hours (and supports manual `workflow_dispatch`), builds `7.4.*-tb323fu-t74f` with `kernel/tb323fu-kernel-delta-7.4.patch`, `patches/kernel-7.4-qcom-iris-vaapi.patch`, `patches/y700-u880-parity.fragment`, out-of-tree `aw882xx`, and a **firmware-free** multiboot initramfs, validates zero vendor firmware blobs via [scripts/package-kernel-release.sh](scripts/package-kernel-release.sh), and publishes `Image`, `Image.gz`, DTB, stripped modules, `.config`, and `SHA256SUMS` to GitHub Releases.
+
 ### Security & Leaks Scan
 Run [scripts/security-scan.sh](scripts/security-scan.sh) (also enforced in CI via [.github/workflows/security-scan.yml](.github/workflows/security-scan.yml)) to verify:
 - `gitleaks` across full git history and working tree (`0` leaks)
@@ -88,15 +91,16 @@ Run [scripts/security-scan.sh](scripts/security-scan.sh) (also enforced in CI vi
 - [AGENT.md](AGENT.md) — Hardware facts, boot chain safety rules, and maintenance conventions
 - [NOTES.md](NOTES.md) — Chronological bring-up, debugging, and Linux 7.4 porting log
 - [y700_u880_gap.md](y700_u880_gap.md) — Parity tracking between `u880-mainline` and `y700-gen5`
-- [patches/](patches/) — Kernel parity config fragment (`y700-u880-parity.fragment`) and userspace package patches (`plasma-mobile`, `plasma-keyboard`, `iio-sensor-proxy`, `upower`)
+- [kernel/](kernel/) — Linux 7.4 kernel delta patch (`tb323fu-kernel-delta-7.4.patch`) and `aw882xx` Linux 7.4 compatibility patch (`aw882xx-linux-7.4.patch`)
+- [patches/](patches/) — Kernel parity config fragment (`y700-u880-parity.fragment`), VA-API Iris patch (`kernel-7.4-qcom-iris-vaapi.patch`), and userspace package patches (`plasma-mobile`, `plasma-keyboard`, `iio-sensor-proxy`, `upower`)
 - [tablet-rootfs/](tablet-rootfs/) — Tracked mirror of deployed `/etc`, `/usr/local/bin`, `/usr/share`, systemd units, AppArmor profiles, PipeWire DSP config, SDDM theme, and firewall/SSH/sysctl hardening
 - [tools/](tools/) — Native C/C++/Qt6 tools built for the tablet:
   - `tools/y700-dsp/` — Zero-dependency 10-band PipeWire LADSPA EQ plugin
   - `tools/y700-tools-kcm/` — Kirigami System Settings module & standalone app
   - `tools/y700-gyro/` — On-demand 6-Axis IMU DSU UDP (`127.0.0.1:26760`) & `--evdev` motion server
   - `tools/adreno-stats/` — KDE `ksystemstats` Adreno 840 GPU sensor plugin
-- [scripts/](scripts/) — Repo automation (`security-scan.sh`)
-- [.github/workflows/](.github/workflows/) — CI leaks & static security scan
+- [scripts/](scripts/) — Repo automation (`security-scan.sh`, `package-kernel-release.sh`, `usb-pc-link.sh`)
+- [.github/workflows/](.github/workflows/) — CI leaks & static security scan (`security-scan.yml`) and automated Linux 7.4 kernel release builder (`build-kernel-release.yml`)
 
 ---
 

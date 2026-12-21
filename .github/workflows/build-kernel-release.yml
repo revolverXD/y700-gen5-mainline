@@ -1,0 +1,354 @@
+name: Build Y700 Gen 5 Linux 7.4 Kernel Release
+
+on:
+  schedule:
+    # Check every 6 hours for new upstream Linux v7.4-rc* or v7.4 / v7.4.* tags.
+    - cron: '0 */6 * * *'
+  workflow_dispatch:
+    inputs:
+      kernel_tag:
+        description: 'Optional upstream Linux tag (e.g. v7.4 or v7.4.1). Leave empty for latest v7.4*.'
+        required: false
+        type: string
+      force:
+        description: 'Rebuild and overwrite release assets even if the release already exists'
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: kernel-release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    if: github.event_name == 'workflow_dispatch' || endsWith(github.repository, '/y700-gen5-mainline')
+    runs-on: ubuntu-24.04
+    outputs:
+      should_build: ${{ steps.resolve.outputs.should_build }}
+      upstream_tag: ${{ steps.resolve.outputs.upstream_tag }}
+      expected_release_tag: ${{ steps.resolve.outputs.expected_release_tag }}
+      is_prerelease: ${{ steps.resolve.outputs.is_prerelease }}
+    steps:
+      - name: Check upstream v7.4 tags and existing GitHub release
+        id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ inputs.kernel_tag }}
+          FORCE_BUILD: ${{ inputs.force }}
+          REPO: ${{ github.repository }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import re
+          import subprocess
+          import sys
+
+          TAG_RE = re.compile(r"^v7\.4(?:-rc([0-9]+)|\.([0-9]+))?$")
+
+          def parse_tag(tag: str):
+              m = TAG_RE.match(tag)
+              if not m:
+                  return None
+              rc, patch = m.group(1), m.group(2)
+              if rc is not None:
+                  return (7, 4, 0, 0, int(rc)), f"7.4.0-rc{int(rc)}-tb323fu-t74f", True
+              if patch is not None:
+                  return (7, 4, int(patch), 1, 0), f"7.4.{int(patch)}-tb323fu-t74f", False
+              return (7, 4, 0, 1, 0), "7.4.0-tb323fu-t74f", False
+
+          input_tag = os.environ.get("INPUT_TAG", "").strip()
+          if input_tag:
+              parsed = parse_tag(input_tag)
+              if not parsed:
+                  print(f"Unsupported kernel_tag '{input_tag}' (expected v7.4, v7.4-rcN, or v7.4.M)", file=sys.stderr)
+                  sys.exit(1)
+              _, krel, is_pre = parsed
+              upstream_tag = input_tag
+          else:
+              out = subprocess.check_output(
+                  [
+                      "git",
+                      "ls-remote",
+                      "--tags",
+                      "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git",
+                      "refs/tags/v7.4*",
+                  ],
+                  text=True,
+              )
+              candidates = []
+              for line in out.splitlines():
+                  parts = line.strip().split()
+                  if len(parts) != 2:
+                      continue
+                  ref = parts[1]
+                  if ref.endswith("^{}") or not ref.startswith("refs/tags/"):
+                      continue
+                  tag = ref[len("refs/tags/"):]
+                  parsed = parse_tag(tag)
+                  if parsed:
+                      key, krel, is_pre = parsed
+                      candidates.append((key, tag, krel, is_pre))
+              if not candidates:
+                  print("No matching v7.4* tags found upstream", file=sys.stderr)
+                  sys.exit(1)
+              candidates.sort(key=lambda item: item[0])
+              _, upstream_tag, krel, is_pre = candidates[-1]
+
+          expected_release_tag = f"kernel-{krel}"
+          repo = os.environ["REPO"]
+          force = os.environ.get("FORCE_BUILD", "false").lower() == "true"
+
+          exists = (
+              subprocess.run(
+                  ["gh", "release", "view", expected_release_tag, "-R", repo],
+                  stdout=subprocess.DEVNULL,
+                  stderr=subprocess.DEVNULL,
+              ).returncode
+              == 0
+          )
+          should_build = force or not exists
+
+          print(f"upstream_tag={upstream_tag}")
+          print(f"expected_release_tag={expected_release_tag}")
+          print(f"is_prerelease={str(is_pre).lower()}")
+          print(f"release_exists={exists}")
+          print(f"should_build={str(should_build).lower()}")
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              fh.write(f"upstream_tag={upstream_tag}\n")
+              fh.write(f"expected_release_tag={expected_release_tag}\n")
+              fh.write(f"is_prerelease={str(is_pre).lower()}\n")
+              fh.write(f"should_build={str(should_build).lower()}\n")
+          PY
+
+  build-and-release:
+    needs: check
+    if: needs.check.outputs.should_build == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: write
+    env:
+      LOCALVERSION: -tb323fu-t74f
+      KBUILD_BUILD_USER: y700
+      KBUILD_BUILD_HOST: mainline
+      LLVM: "-18"
+      ARCH: arm64
+      TB323FU_COMMIT: "6556eb01c86f2c7e23075c26b28cb97d07ec4601"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bc bison flex libelf-dev libssl-dev cpio kmod zstd squashfs-tools device-tree-compiler \
+            clang-18 lld-18 llvm-18 libclang-18-dev pkg-config git patch make python3 \
+            gcc-aarch64-linux-gnu libc6-dev-arm64-cross console-setup-linux wireless-regdb file gzip
+
+      - name: Fetch static arm64 busybox for firmware-free initramfs
+        run: |
+          mkdir -p "$PWD/arm64-apt/lists/partial" "$PWD/arm64-apt/cache/archives/partial" "$PWD/arm64-apt/rootfs"
+          cat > "$PWD/arm64-apt/sources.list" <<'EOF'
+          deb [arch=arm64] http://ports.ubuntu.com/ubuntu-ports noble main universe
+          deb [arch=arm64] http://ports.ubuntu.com/ubuntu-ports noble-updates main universe
+          deb [arch=arm64] http://ports.ubuntu.com/ubuntu-ports noble-security main universe
+          EOF
+          : > "$PWD/arm64-apt/status"
+          APT_OPTS=(
+            -o "APT::Architecture=arm64"
+            -o "Dir::Etc::sourcelist=$PWD/arm64-apt/sources.list"
+            -o "Dir::Etc::sourceparts=-"
+            -o "Dir::State::lists=$PWD/arm64-apt/lists"
+            -o "Dir::State::status=$PWD/arm64-apt/status"
+            -o "Dir::Cache::archives=$PWD/arm64-apt/cache/archives"
+          )
+          apt-get "${APT_OPTS[@]}" update
+          (cd "$PWD/arm64-apt" && apt-get "${APT_OPTS[@]}" download busybox-static:arm64)
+          dpkg-deb -x "$PWD/arm64-apt"/busybox-static_*_arm64.deb "$PWD/arm64-apt/rootfs"
+          BUSYBOX_ARM64=$(find "$PWD/arm64-apt/rootfs" -path '*/bin/busybox' -type f | head -n1)
+          [ -x "$BUSYBOX_ARM64" ]
+          file "$BUSYBOX_ARM64"
+          file "$BUSYBOX_ARM64" | grep -q 'ARM aarch64.*statically linked'
+          cp "$BUSYBOX_ARM64" "$PWD/busybox-arm64"
+          chmod 755 "$PWD/busybox-arm64"
+
+      - name: Install Rust toolchain, rust-src, and bindgen-cli
+        run: |
+          rustup toolchain install stable --profile minimal --component rust-src
+          rustup default stable
+          export PATH="$HOME/.cargo/bin:$PATH"
+          cargo install --locked bindgen-cli --version 0.72.1
+          bindgen --version
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - name: Clone upstream Linux ${{ needs.check.outputs.upstream_tag }} and pinned tb323fu-linux
+        run: |
+          git clone --depth=1 --branch "${{ needs.check.outputs.upstream_tag }}" \
+            https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git linux-src
+          rm -rf linux-src/.git
+
+          mkdir -p tb323fu-linux
+          git -C tb323fu-linux init
+          git -C tb323fu-linux remote add origin https://github.com/joonhoekim/tb323fu-linux.git
+          git -C tb323fu-linux fetch --depth=1 origin "$TB323FU_COMMIT"
+          git -C tb323fu-linux checkout --detach FETCH_HEAD
+          rm -rf tb323fu-linux/.git
+
+      - name: Apply Y700 kernel patches and configure
+        run: |
+          (cd linux-src && patch -p1 --batch --forward < ../kernel/tb323fu-kernel-delta-7.4.patch)
+          (cd linux-src && patch -p1 --batch --forward < ../patches/kernel-7.4-qcom-iris-vaapi.patch)
+          (cd tb323fu-linux/kernel/out-of-tree/aw882xx && patch -p1 --batch --forward < ../../../../kernel/aw882xx-linux-7.4.patch)
+
+          RUST_LIB_SRC="$(rustc --print sysroot)/lib/rustlib/src/rust/library"
+          LIBCLANG_PATH="$(llvm-config-18 --libdir)"
+          export RUST_LIB_SRC LIBCLANG_PATH
+          echo "RUST_LIB_SRC=$RUST_LIB_SRC" >> "$GITHUB_ENV"
+          echo "LIBCLANG_PATH=$LIBCLANG_PATH" >> "$GITHUB_ENV"
+
+          mkdir -p out mods
+          make -C linux-src O="$PWD/out" LLVM=-18 ARCH=arm64 LOCALVERSION="$LOCALVERSION" RUST_LIB_SRC="$RUST_LIB_SRC" rustavailable
+          make -C linux-src O="$PWD/out" LLVM=-18 ARCH=arm64 LOCALVERSION="$LOCALVERSION" RUST_LIB_SRC="$RUST_LIB_SRC" defconfig
+          (cd linux-src && scripts/kconfig/merge_config.sh -m -O "$PWD/../out" "$PWD/../out/.config" \
+            arch/arm64/configs/kaanapali-oneplus-infiniti_defconfig \
+            "$PWD/../tb323fu-linux/kernel/config/baldur.fragment" \
+            "$PWD/../tb323fu-linux/kernel/config/baldur-display.fragment" \
+            "$PWD/../tb323fu-linux/kernel/config/baldur-netfilter.fragment" \
+            "$PWD/../tb323fu-linux/kernel/config/baldur-extra.fragment" \
+            "$PWD/../patches/y700-u880-parity.fragment")
+          linux-src/scripts/config --file out/.config \
+            --set-str LOCALVERSION '' \
+            --disable LOCALVERSION_AUTO \
+            --set-str INITRAMFS_SOURCE ''
+          make -C linux-src O="$PWD/out" LLVM=-18 ARCH=arm64 LOCALVERSION="$LOCALVERSION" RUST_LIB_SRC="$RUST_LIB_SRC" olddefconfig
+
+          grep -q '^CONFIG_SECURITY_APPARMOR=y$' out/.config
+          grep -q '^CONFIG_RUST=y$' out/.config
+          grep -q '^CONFIG_ANDROID_BINDER_IPC_RUST=y$' out/.config
+          grep -q '^CONFIG_ARM64_BUILTIN_FDT=y$' out/.config
+          grep -q '^CONFIG_ATH12K=m$' out/.config
+          grep -q '^CONFIG_TOUCHSCREEN_NT36536_SPI=m$' out/.config
+          grep -q '^# CONFIG_DEVMEM is not set$' out/.config
+          grep -q '^# CONFIG_LEGACY_TIOCSTI is not set$' out/.config
+          grep -q '^# CONFIG_KPROBES is not set$' out/.config
+
+      - name: Build kernel, modules, aw882xx, and firmware-free initramfs
+        run: |
+          MAKE_ARGS=(
+            -C linux-src
+            O="$PWD/out"
+            LLVM=-18
+            ARCH=arm64
+            LOCALVERSION="$LOCALVERSION"
+            RUST_LIB_SRC="$RUST_LIB_SRC"
+          )
+
+          make "${MAKE_ARGS[@]}" -j"$(nproc)" dtbs
+          make "${MAKE_ARGS[@]}" -j"$(nproc)" Image modules headers_install
+
+          KREL=$(tr -d '[:space:]' < out/include/config/kernel.release)
+          [ "kernel-${KREL}" = "${{ needs.check.outputs.expected_release_tag }}" ] || {
+            echo "Error: built release 'kernel-${KREL}' does not match expected '${{ needs.check.outputs.expected_release_tag }}'" >&2
+            exit 1
+          }
+          echo "KREL=$KREL" >> "$GITHUB_ENV"
+
+          make "${MAKE_ARGS[@]}" INSTALL_MOD_PATH="$PWD/mods" INSTALL_MOD_STRIP=1 modules_install
+          make "${MAKE_ARGS[@]}" M="$PWD/tb323fu-linux/kernel/out-of-tree/aw882xx" \
+            CONFIG_SND_SOC_AW882XX=m \
+            INSTALL_MOD_PATH="$PWD/mods" INSTALL_MOD_DIR=extra INSTALL_MOD_STRIP=1 \
+            modules modules_install
+          rm -f "mods/lib/modules/${KREL}/build" "mods/lib/modules/${KREL}/source"
+          PATH="/usr/sbin:/sbin:$PATH" depmod -b "$PWD/mods" "$KREL"
+
+          # Build gen_init_cpio and assemble firmware-free initramfs (no -f, no -u)
+          mkdir -p out/usr
+          gcc -O2 -o out/usr/gen_init_cpio linux-src/usr/gen_init_cpio.c
+          REGDB_DIR=/lib/firmware
+          [ -f "$REGDB_DIR/regulatory.db" ] || REGDB_DIR=/usr/lib/firmware
+          bash tb323fu-linux/kernel/initramfs/build.sh \
+            -k "$PWD/out" \
+            -m "$PWD/mods/lib/modules/${KREL}" \
+            -b "$PWD/busybox-arm64" \
+            -r "$REGDB_DIR" \
+            -c aarch64-linux-gnu-gcc \
+            "$PWD/initramfs-${KREL}.cpio.gz"
+
+          # Embed firmware-free initramfs and relink final Image + Image.gz
+          linux-src/scripts/config --file out/.config --set-str INITRAMFS_SOURCE "$PWD/initramfs-${KREL}.cpio.gz"
+          make "${MAKE_ARGS[@]}" olddefconfig
+          make "${MAKE_ARGS[@]}" -j"$(nproc)" dtbs
+          make "${MAKE_ARGS[@]}" -j"$(nproc)" Image Image.gz
+
+      - name: Package and verify release assets
+        run: |
+          PATH="/usr/sbin:/sbin:$PATH" bash scripts/package-kernel-release.sh \
+            --kernel-out "$PWD/out" \
+            --modules-out "$PWD/mods" \
+            --initramfs "$PWD/initramfs-${KREL}.cpio.gz" \
+            --config "$PWD/out/.config" \
+            --out-dir "$PWD/out-release"
+          (cd "$PWD/out-release" && sha256sum -c SHA256SUMS)
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UPSTREAM_TAG: ${{ needs.check.outputs.upstream_tag }}
+          IS_PRERELEASE: ${{ needs.check.outputs.is_prerelease }}
+        run: |
+          REL_TAG="kernel-${KREL}"
+          cat > /tmp/release-notes.md <<EOF
+          Prebuilt **GPL-2.0-only** mainline Linux kernel, device tree blob, and stripped kernel modules for the **Lenovo Legion Y700 Gen 5 (`TB323FU`, Qualcomm SM8850 / Kaanapali)**, built from upstream Linux \`${UPSTREAM_TAG}\`.
+
+          ### Included assets
+          - \`Image-${KREL}\` & \`Image-${KREL}.gz\` — arm64 Linux \`${KREL}\` kernel with built-in board DTB (\`kaanapali-lenovo-baldur-display.dtb\`), AppArmor LSM (\`apparmor=1\`), \`CONFIG_RUST=y\` / \`rust_binder\` (for Droidloom / Waydroid), native VA-API \`qcom-iris\` (\`display_delay\`), and an embedded **firmware-free** multiboot initramfs carrying \`lib/modules/${KREL}.sqfs\` (all modules including \`extra/snd-soc-aw882xx.ko\`)
+          - \`kaanapali-lenovo-baldur-display.dtb\` — compiled board device tree blob
+          - \`modules-${KREL}.tar.zst\` — stripped \`/lib/modules/${KREL}\` tree (for roots using \`/etc/tb323fu/modules\` = \`own\` or offline inspection)
+          - \`config-${KREL}\` — exact kernel \`.config\` used for this build
+          - \`SHA256SUMS\` — SHA-256 checksums for all assets
+
+          ### No proprietary firmware included
+          This release contains **zero proprietary vendor firmware blobs**, **no USB initramfs root shell**, and **no stock \`boot.img\`**. All hardware drivers (\`ath12k\`, \`nt36536_ts\`, Adreno 840, Bluetooth, DSPs) load vendor firmware from \`/lib/firmware\` on your own root partition after \`switch_root\`.
+
+          To pack a bootable \`boot_a\` image locally using your own stock \`boot_b.img\` backup:
+          \`\`\`bash
+          python3 tb323fu-linux/tools/boot-repack-kernel.py stock_boot_b.img Image-${KREL} boot_${KREL}.img
+          \`\`\`
+
+          ### Source correspondence (GPL-2.0-only)
+          Built from upstream Linux [\`${UPSTREAM_TAG}\`](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tag/?h=${UPSTREAM_TAG}) + \`kernel/tb323fu-kernel-delta-7.4.patch\` + \`patches/kernel-7.4-qcom-iris-vaapi.patch\` + \`patches/y700-u880-parity.fragment\` + [\`joonhoekim/tb323fu-linux\`](https://github.com/joonhoekim/tb323fu-linux/tree/${TB323FU_COMMIT}) (\`kernel/config/baldur*.fragment\`, \`kernel/initramfs\`, \`kernel/out-of-tree/aw882xx\` + \`kernel/aw882xx-linux-7.4.patch\`).
+          EOF
+
+          ASSETS=(
+            "out-release/Image-${KREL}"
+            "out-release/Image-${KREL}.gz"
+            "out-release/kaanapali-lenovo-baldur-display.dtb"
+            "out-release/modules-${KREL}.tar.zst"
+            "out-release/config-${KREL}"
+            "out-release/SHA256SUMS"
+          )
+
+          if gh release view "$REL_TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$REL_TAG" -R "$GITHUB_REPOSITORY" --clobber "${ASSETS[@]}"
+            PRE_FLAG="--prerelease=false"
+            [ "$IS_PRERELEASE" = "true" ] && PRE_FLAG="--prerelease"
+            gh release edit "$REL_TAG" -R "$GITHUB_REPOSITORY" \
+              --title "Linux ${KREL} Prebuilt Kernel, DTB & Modules" \
+              --notes-file /tmp/release-notes.md \
+              "$PRE_FLAG"
+          else
+            EXTRA_ARGS=()
+            [ "$IS_PRERELEASE" = "true" ] && EXTRA_ARGS+=(--prerelease)
+            gh release create "$REL_TAG" -R "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" \
+              --title "Linux ${KREL} Prebuilt Kernel, DTB & Modules" \
+              --notes-file /tmp/release-notes.md \
+              "${EXTRA_ARGS[@]}" \
+              "${ASSETS[@]}"
+          fi
