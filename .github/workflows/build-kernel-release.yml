@@ -306,7 +306,7 @@ jobs:
         run: |
           REL_TAG="kernel-${KREL}"
           cat > /tmp/release-notes.md <<EOF
-          Prebuilt **GPL-2.0-only** mainline Linux kernel, device tree blob, and stripped kernel modules for the **Lenovo Legion Y700 Gen 5 (`TB323FU`, Qualcomm SM8850 / Kaanapali)**, built from upstream Linux \`${UPSTREAM_TAG}\`.
+          Prebuilt **GPL-2.0-only** mainline Linux kernel, device tree blob, and stripped kernel modules for the **Lenovo Legion Y700 Gen 5 (\`TB323FU\`, Qualcomm SM8850 / Kaanapali)**, built from upstream Linux \`${UPSTREAM_TAG}\`.
 
           ### Included assets
           - \`Image-${KREL}\` & \`Image-${KREL}.gz\` — arm64 Linux \`${KREL}\` kernel with built-in board DTB (\`kaanapali-lenovo-baldur-display.dtb\`), AppArmor LSM (\`apparmor=1\`), \`CONFIG_RUST=y\` / \`rust_binder\` (for Droidloom / Waydroid), native VA-API \`qcom-iris\` (\`display_delay\`), and an embedded **firmware-free** multiboot initramfs carrying \`lib/modules/${KREL}.sqfs\` (all modules including \`extra/snd-soc-aw882xx.ko\`)
