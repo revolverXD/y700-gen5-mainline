@@ -1,0 +1,8 @@
+[Unit]
+Description=Y700 Droidloom Idle Auto-Eviction Check
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/y700-droidloom-idle check
+Nice=19
+IOSchedulingClass=idle

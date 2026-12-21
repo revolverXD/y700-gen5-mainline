@@ -1,0 +1,6 @@
+[Unit]
+Description=Y700 Privacy: Allow Location (Unmask GeoClue)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/y700-privacy-kill apply-root loc-allow

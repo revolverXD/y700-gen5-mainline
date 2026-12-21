@@ -1,0 +1,41 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Launch Android-style inline Wi-Fi or Bluetooth quick picker overlay via qml6.
+
+set -eu
+MODE="${1:-}"
+PIDFILE="${XDG_RUNTIME_DIR:-/tmp}/y700-qs-picker.pid"
+
+if [ -f "$PIDFILE" ]; then
+    OLD_PID="$(cat "$PIDFILE" 2>/dev/null || true)"
+    if [ -n "$OLD_PID" ] && kill -0 "$OLD_PID" 2>/dev/null; then
+        kill "$OLD_PID" 2>/dev/null || true
+    fi
+    rm -f "$PIDFILE"
+fi
+
+case "$MODE" in
+    wifi)      QML="/usr/share/y700/qs-picker/WifiPicker.qml" ;;
+    bluetooth) QML="/usr/share/y700/qs-picker/BluetoothPicker.qml" ;;
+    ringer)    QML="/usr/share/y700/qs-picker/RingerPicker.qml" ;;
+    extradim)  QML="/usr/share/y700/qs-picker/ExtraDimPicker.qml" ;;
+    audio)     QML="/usr/share/y700/qs-picker/AudioMixerPicker.qml" ;;
+    *)
+        echo "Usage: y700-qs-picker <wifi|bluetooth|ringer|extradim|audio>" >&2
+        exit 2
+        ;;
+esac
+
+export QT_QPA_PLATFORM=wayland
+if [ "$MODE" = "ringer" ]; then
+    CUR_MODE="$(/usr/local/bin/y700-ringer get 2>/dev/null || echo sound)"
+    /usr/bin/qml6 "$QML" -- "$CUR_MODE" >/dev/null 2>&1 &
+elif [ "$MODE" = "extradim" ]; then
+    ED_OUT="$(/usr/local/bin/y700-extra-dim status 2>/dev/null || true)"
+    ED_EN="$(printf '%s\n' "$ED_OUT" | sed -n 's/^enabled=//p')"
+    ED_LVL="$(printf '%s\n' "$ED_OUT" | sed -n 's/^level=//p')"
+    /usr/bin/qml6 "$QML" -- "${ED_EN:-0}" "${ED_LVL:-50}" >/dev/null 2>&1 &
+else
+    /usr/bin/qml6 "$QML" >/dev/null 2>&1 &
+fi
+echo "$!" > "$PIDFILE"

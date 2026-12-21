@@ -1,0 +1,187 @@
+#!/usr/bin/env python3
+"""Y700 Gen 5 3-way Ringer Mode controller (Sound / Vibrate / Silent).
+
+Matches Android behavior: media playback (videos, browsers, games, mpv) ALWAYS
+keeps playing; only notification/system sounds and LRA haptics are controlled.
+
+Modes:
+  sound   - Notification sounds ON  + feedbackd 'full'
+  vibrate - Notification sounds OFF + feedbackd 'full' (LRA haptics active)
+  silent  - Notification sounds OFF + feedbackd 'silent' (zero sound & haptics)
+
+Subcommands:
+  get | status | set <sound|vibrate|silent> | cycle | restore
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+STATE_DIR = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local" / "state")) / "y700"
+STATE_FILE = STATE_DIR / "ringer-mode"
+MODES = ("sound", "vibrate", "silent")
+
+
+def run_cmd(args: list[str], timeout: float = 3.0) -> tuple[int, str]:
+    try:
+        p = subprocess.run(
+            args,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+        return p.returncode, p.stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return 1, ""
+
+
+def notif_sounds_enabled() -> bool:
+    rc, out = run_cmd(["/usr/bin/kreadconfig6", "--file", "kdeglobals", "--group", "Sounds", "--key", "Enable"])
+    if rc == 0 and out.lower() in ("false", "0", "no"):
+        return False
+    rc2, out2 = run_cmd(["/usr/bin/gsettings", "get", "org.gnome.desktop.sound", "event-sounds"])
+    if rc2 == 0 and out2.strip().lower() == "false":
+        return False
+    return True
+
+
+def get_feedbackd_profile() -> str:
+    rc, out = run_cmd(["/usr/bin/gsettings", "get", "org.sigxcpu.feedbackd", "profile"])
+    if rc == 0 and out:
+        val = out.strip().strip("'\"")
+        if val in ("full", "quiet", "silent"):
+            return val
+    return "full"
+
+
+def read_saved_mode() -> str:
+    try:
+        val = STATE_FILE.read_text(encoding="utf-8").strip().lower()
+        if val in MODES:
+            return val
+    except OSError:
+        pass
+    return "sound"
+
+
+def save_mode(mode: str) -> None:
+    try:
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        tmp = STATE_FILE.with_suffix(".tmp")
+        tmp.write_text(mode + "\n", encoding="utf-8")
+        os.replace(tmp, STATE_FILE)
+    except OSError:
+        pass
+
+
+def detect_live_mode() -> str:
+    notif_on = notif_sounds_enabled()
+    fb = get_feedbackd_profile()
+    if notif_on:
+        return "sound"
+    if fb == "silent":
+        return "silent"
+    return "vibrate"
+
+
+def set_notif_sounds(enable: bool) -> None:
+    val = "true" if enable else "false"
+    run_cmd(["/usr/bin/kwriteconfig6", "--file", "kdeglobals", "--group", "Sounds", "--key", "Enable", val])
+    run_cmd(["/usr/bin/gsettings", "set", "org.gnome.desktop.sound", "event-sounds", val])
+    # Also mute/unmute any currently active Notification/event sink-inputs without touching media
+    rc, out = run_cmd(["/usr/bin/pactl", "list", "sink-inputs"])
+    if rc == 0 and out:
+        cur_id = None
+        is_notif = False
+        for line in out.splitlines() + ["Sink Input #END"]:
+            s = line.strip()
+            if s.startswith("Sink Input #"):
+                if cur_id is not None and is_notif:
+                    run_cmd(["/usr/bin/pactl", "set-sink-input-mute", cur_id, "0" if enable else "1"])
+                cur_id = s.split("#", 1)[1].strip()
+                is_notif = False
+            elif cur_id is not None:
+                low = s.lower()
+                if (
+                    'media.role = "event"' in low
+                    or 'media.role = "notification"' in low
+                    or 'application.id = "org.freedesktop.libcanberra"' in low
+                ):
+                    is_notif = True
+
+
+def apply_mode(mode: str, buzz: bool = True) -> str:
+    if mode not in MODES:
+        raise ValueError(f"Unknown mode: {mode}")
+
+    if mode == "sound":
+        run_cmd(["/usr/bin/wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "0"])
+        set_notif_sounds(True)
+        run_cmd(["/usr/bin/gsettings", "set", "org.sigxcpu.feedbackd", "profile", "full"])
+    elif mode == "vibrate":
+        run_cmd(["/usr/bin/wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "0"])
+        set_notif_sounds(False)
+        run_cmd(["/usr/bin/gsettings", "set", "org.sigxcpu.feedbackd", "profile", "full"])
+        if buzz:
+            try:
+                subprocess.Popen(
+                    ["/usr/bin/fbcli", "-E", "message-new-instant", "-t", "1"],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    start_new_session=True,
+                )
+            except OSError:
+                pass
+    elif mode == "silent":
+        run_cmd(["/usr/bin/wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "1"])
+        set_notif_sounds(False)
+        run_cmd(["/usr/bin/gsettings", "set", "org.sigxcpu.feedbackd", "profile", "silent"])
+
+    save_mode(mode)
+    return mode
+
+
+def main(argv: list[str]) -> int:
+    cmd = argv[1].strip().lower() if len(argv) >= 2 else "get"
+
+    if cmd == "get":
+        print(detect_live_mode())
+        return 0
+
+    if cmd == "status":
+        mode = detect_live_mode()
+        print(f"mode={mode}")
+        print(f"notif_sounds={1 if notif_sounds_enabled() else 0}")
+        print(f"feedbackd={get_feedbackd_profile()}")
+        return 0
+
+    if cmd == "set" and len(argv) >= 3:
+        target = argv[2].strip().lower()
+        if target not in MODES:
+            print("Usage: y700-ringer set <sound|vibrate|silent>", file=sys.stderr)
+            return 2
+        print(apply_mode(target, buzz=True))
+        return 0
+
+    if cmd == "cycle":
+        cur = detect_live_mode()
+        nxt = MODES[(MODES.index(cur) + 1) % len(MODES)]
+        print(apply_mode(nxt, buzz=True))
+        return 0
+
+    if cmd == "restore":
+        mode = read_saved_mode()
+        print(apply_mode(mode, buzz=False))
+        return 0
+
+    print("Usage: y700-ringer <get|status|set <sound|vibrate|silent>|cycle|restore>", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv))

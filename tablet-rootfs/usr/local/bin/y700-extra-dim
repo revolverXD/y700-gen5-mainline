@@ -1,0 +1,143 @@
+#!/usr/bin/env python3
+"""Y700 Gen 5 Android-style Extra Dim controller using native KWin dimming.
+
+Drives `kscreen-doctor output.DSI-1.dimming.<pct>` (100 = Off, 15..90 = Extra Dim)
+with zero overlay windows, zero touch blocking, and zero background CPU.
+
+Subcommands:
+  status | get | toggle | set <on|off|15..100>
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+STATE_DIR = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local" / "state")) / "y700"
+STATE_FILE = STATE_DIR / "extra-dim.json"
+RUN_DIR = Path(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}"))
+DEFAULT_LEVEL = 50  # 50% KWin dimming (half of current backlight)
+MIN_LEVEL = 15      # safety floor so screen never becomes completely unreadable
+
+
+def kscreen_env() -> dict[str, str]:
+    env = os.environ.copy()
+    env["QT_QPA_PLATFORM"] = "wayland"
+    if "WAYLAND_DISPLAY" not in env:
+        for sock in sorted(RUN_DIR.glob("wayland-*")):
+            if not sock.name.endswith(".lock"):
+                env["WAYLAND_DISPLAY"] = sock.name
+                break
+    return env
+
+
+def load_saved_level() -> int:
+    try:
+        data = json.loads(STATE_FILE.read_text(encoding="utf-8"))
+        val = int(data.get("level", DEFAULT_LEVEL))
+        return max(MIN_LEVEL, min(90, val))
+    except (OSError, ValueError, TypeError):
+        return DEFAULT_LEVEL
+
+
+def save_level(level: int) -> None:
+    level = max(MIN_LEVEL, min(90, level))
+    try:
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        tmp = STATE_FILE.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"level": level}) + "\n", encoding="utf-8")
+        os.replace(tmp, STATE_FILE)
+    except OSError:
+        pass
+
+
+def get_live_dimming() -> int:
+    try:
+        p = subprocess.run(
+            ["/usr/bin/kscreen-doctor", "-o"],
+            capture_output=True,
+            text=True,
+            env=kscreen_env(),
+            timeout=3,
+            check=False,
+        )
+        if p.returncode != 0:
+            return 100
+        in_dsi = False
+        for raw in p.stdout.splitlines():
+            line = re.sub(r"\x1b\[[0-9;]*m", "", raw)
+            if line.startswith("Output:"):
+                in_dsi = "DSI-1" in line
+                continue
+            if in_dsi:
+                m = re.search(r"dimming to\s+(\d+)%", line)
+                if m:
+                    return int(m.group(1))
+    except (OSError, subprocess.SubprocessError, ValueError):
+        pass
+    return 100
+
+
+def apply_dimming(pct: int) -> int:
+    pct = max(MIN_LEVEL, min(100, pct))
+    subprocess.run(
+        ["/usr/bin/kscreen-doctor", f"output.DSI-1.dimming.{pct}"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        env=kscreen_env(),
+        timeout=3,
+        check=False,
+    )
+    if pct < 100:
+        save_level(pct)
+    return pct
+
+
+def print_status() -> int:
+    dim = get_live_dimming()
+    lvl = load_saved_level()
+    enabled = 1 if dim < 98 else 0
+    print(f"enabled={enabled}")
+    print(f"dimming={dim}")
+    print(f"level={lvl}")
+    return 0
+
+
+def main(argv: list[str]) -> int:
+    cmd = argv[1].strip().lower() if len(argv) >= 2 else "status"
+
+    if cmd in ("status", "get"):
+        return print_status()
+
+    if cmd == "toggle":
+        dim = get_live_dimming()
+        if dim < 98:
+            apply_dimming(100)
+        else:
+            apply_dimming(load_saved_level())
+        return print_status()
+
+    if cmd == "set" and len(argv) >= 3:
+        val = argv[2].strip().lower()
+        if val in ("off", "0", "false"):
+            apply_dimming(100)
+        elif val in ("on", "1", "true"):
+            apply_dimming(load_saved_level())
+        else:
+            try:
+                pct = int(val)
+            except ValueError:
+                return 2
+            apply_dimming(pct)
+        return print_status()
+
+    print("Usage: y700-extra-dim <status | toggle | set <on|off|15..100>>", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv))

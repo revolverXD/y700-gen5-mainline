@@ -1,0 +1,10 @@
+[Unit]
+Description=Y700 Privacy: Restore Camera & Location Kill Switches on Boot
+After=systemd-udevd.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/y700-privacy-kill apply-root restore
+
+[Install]
+WantedBy=multi-user.target

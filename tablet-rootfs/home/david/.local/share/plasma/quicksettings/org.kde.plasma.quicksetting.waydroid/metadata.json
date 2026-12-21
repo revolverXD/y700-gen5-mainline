@@ -1,0 +1,15 @@
+{
+    "KPackageStructure": "KPackage/GenericQML",
+    "KPlugin": {
+        "Authors": [
+            {
+                "Name": "Y700 Gen 5"
+            }
+        ],
+        "Description": "Droidloom Android runtime quick setting with live systemd state sync",
+        "Icon": "folder-android-symbolic",
+        "Id": "org.kde.plasma.quicksetting.waydroid",
+        "License": "GPL-2.0-or-later",
+        "Name": "Droidloom"
+    }
+}

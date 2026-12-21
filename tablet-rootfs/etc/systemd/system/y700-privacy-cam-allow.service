@@ -1,0 +1,6 @@
+[Unit]
+Description=Y700 Privacy: Allow Camera Devices
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/y700-privacy-kill apply-root cam-allow

@@ -1,0 +1,239 @@
+#!/usr/bin/env python3
+"""Y700 Droidloom configurable idle auto-eviction (y700-droidloom-idle).
+
+Stops user droidloom.service after N minutes of inactivity (no foreground
+Android app open, or screen off) to save RAM and standby battery.
+Tapping any Android app icon still auto-starts Droidloom on demand via
+`droidloomctl launch`.
+
+Config: ~/.config/y700/droidloom-idle.json  ({"timeout_min": 30})
+Subcommands:
+  check          Check idle state and stop droidloom.service if exceeded
+  status         Print key=value status lines
+  set <minutes>  Set timeout in minutes (0 disables auto-eviction)
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+CFG_DIR = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "y700"
+CFG_PATH = CFG_DIR / "droidloom-idle.json"
+RUN_DIR = Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}")
+STATE_PATH = RUN_DIR / "y700-droidloom-idle.json"
+BL_POWER = Path("/sys/class/backlight/aw99706-backlight/bl_power")
+DEFAULT_TIMEOUT_MIN = 30
+GRACE_STARTUP_SEC = 120  # never evict within 2 min of starting droidloom
+ADB_TARGET = "10.177.0.2:5555"
+
+LAUNCHER_PATTERNS = (
+    "launcher",
+    "fallbackhome",
+    "provision",
+    "systemui",
+)
+
+
+def load_timeout_min() -> int:
+    try:
+        data = json.loads(CFG_PATH.read_text(encoding="utf-8"))
+        val = int(data.get("timeout_min", DEFAULT_TIMEOUT_MIN))
+        return max(0, min(val, 1440))
+    except (OSError, ValueError, TypeError):
+        return DEFAULT_TIMEOUT_MIN
+
+
+def save_timeout_min(minutes: int) -> int:
+    minutes = max(0, min(minutes, 1440))
+    CFG_DIR.mkdir(parents=True, exist_ok=True)
+    tmp = CFG_PATH.with_suffix(".tmp")
+    tmp.write_text(json.dumps({"timeout_min": minutes}, indent=2) + "\n", encoding="utf-8")
+    os.replace(tmp, CFG_PATH)
+    return minutes
+
+
+def droidloom_is_active() -> bool:
+    try:
+        p = subprocess.run(
+            ["systemctl", "--user", "is-active", "--quiet", "droidloom.service"],
+            timeout=3,
+            check=False,
+        )
+        return p.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def droidloom_uptime_sec() -> float:
+    """Return how many seconds droidloom.service has been active."""
+    try:
+        p = subprocess.run(
+            [
+                "systemctl",
+                "--user",
+                "show",
+                "-p",
+                "ActiveEnterTimestampMonotonic",
+                "--value",
+                "droidloom.service",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=3,
+            check=False,
+        )
+        enter_us = int(p.stdout.strip() or "0")
+        if enter_us <= 0:
+            return 0.0
+        return max(0.0, time.monotonic() - enter_us / 1e6)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return 0.0
+
+
+def screen_is_on() -> bool:
+    try:
+        return BL_POWER.read_text(encoding="utf-8").strip() == "0"
+    except OSError:
+        return True
+
+
+def has_active_android_app() -> bool:
+    """Return True if screen is on and a non-launcher Android app is in foreground."""
+    if not screen_is_on():
+        return False
+    # Never evict while Droidloom is still warming up
+    if droidloom_uptime_sec() < GRACE_STARTUP_SEC:
+        return True
+    try:
+        p = subprocess.run(
+            [
+                "adb",
+                "-s",
+                ADB_TARGET,
+                "shell",
+                "dumpsys activity activities | grep -m1 -E 'mResumedActivity|topResumedActivity'",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=4,
+            check=False,
+        )
+        if p.returncode != 0:
+            return False
+        line = p.stdout.strip()
+        if not line or "null" in line.lower():
+            return False
+        # Extract component like com.foo.bar/.MainActivity
+        m = re.search(r"([a-zA-Z0-9_.]+\/[a-zA-Z0-9_.$]+)", line)
+        if not m:
+            return False
+        comp = m.group(1).lower()
+        if any(pat in comp for pat in LAUNCHER_PATTERNS):
+            return False
+        return True
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def load_state() -> dict:
+    try:
+        return json.loads(STATE_PATH.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def save_state(state: dict) -> None:
+    try:
+        tmp = STATE_PATH.with_suffix(".tmp")
+        tmp.write_text(json.dumps(state), encoding="utf-8")
+        os.replace(tmp, STATE_PATH)
+    except OSError:
+        pass
+
+
+def clear_state() -> None:
+    try:
+        STATE_PATH.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def cmd_check() -> int:
+    if not droidloom_is_active():
+        clear_state()
+        return 0
+
+    timeout_min = load_timeout_min()
+    if timeout_min <= 0:
+        clear_state()
+        return 0
+
+    now = time.time()
+    state = load_state()
+    last_active = float(state.get("last_active", now))
+
+    if has_active_android_app():
+        save_state({"last_active": now, "idle_sec": 0})
+        return 0
+
+    idle_sec = max(0, int(now - last_active))
+    save_state({"last_active": last_active, "idle_sec": idle_sec})
+
+    if idle_sec >= timeout_min * 60:
+        print(
+            f"y700-droidloom-idle: Droidloom idle for {idle_sec // 60} min "
+            f"(>= {timeout_min} min); stopping droidloom.service",
+            file=sys.stderr,
+        )
+        subprocess.run(
+            ["systemctl", "--user", "stop", "droidloom.service"],
+            timeout=30,
+            check=False,
+        )
+        clear_state()
+    return 0
+
+
+def cmd_status() -> int:
+    active = droidloom_is_active()
+    timeout_min = load_timeout_min()
+    st = load_state() if active else {}
+    idle_sec = int(st.get("idle_sec", 0)) if active else 0
+    if active and st.get("last_active"):
+        idle_sec = max(idle_sec, int(time.time() - float(st["last_active"])))
+    idle_min = idle_sec // 60
+    rem_min = max(0, timeout_min - idle_min) if (active and timeout_min > 0) else 0
+    print(f"timeout_min={timeout_min}")
+    print(f"active={1 if active else 0}")
+    print(f"idle_min={idle_min}")
+    print(f"remaining_min={rem_min}")
+    return 0
+
+
+def main(argv: list[str]) -> int:
+    cmd = argv[1] if len(argv) >= 2 else "status"
+    if cmd == "check":
+        return cmd_check()
+    if cmd == "status":
+        return cmd_status()
+    if cmd == "set" and len(argv) >= 3:
+        try:
+            mins = int(argv[2])
+        except ValueError:
+            print("Invalid minutes", file=sys.stderr)
+            return 2
+        save_timeout_min(mins)
+        clear_state()
+        return cmd_status()
+    print("Usage: y700-droidloom-idle <check|status|set <minutes>>", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv))

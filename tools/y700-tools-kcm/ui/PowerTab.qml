@@ -59,6 +59,13 @@ ColumnLayout {
         }
     }
 
+    Timer {
+        interval: 10000
+        repeat: true
+        running: root.visible && root.subTab === 2
+        onTriggered: kcm.refreshBattMon()
+    }
+
     QQC2.TabBar {
         id: subBar
         Layout.fillWidth: true
@@ -66,10 +73,12 @@ ColumnLayout {
         onCurrentIndexChanged: {
             root.subTab = currentIndex
             if (currentIndex === 0) kcm.refreshBattery()
-            else kcm.refreshPerf()
+            else if (currentIndex === 1) kcm.refreshPerf()
+            else if (currentIndex === 2) kcm.refreshBattMon()
         }
         QQC2.TabButton { text: i18n("Charge & Auto") }
         QQC2.TabButton { text: i18n("Perf & Thermals") }
+        QQC2.TabButton { text: i18n("Battery Monitor") }
     }
 
     StackLayout {
@@ -368,6 +377,147 @@ ColumnLayout {
                     icon.name: "view-refresh"
                     trailingLogo.visible: false
                     onClicked: kcm.refreshPerf()
+                }
+            }
+        }
+
+        // Sub-tab 2: Battery & Drain Monitor (y700-battmon)
+        ColumnLayout {
+            id: battMonCol
+            spacing: 0
+
+            readonly property var bm: kcm.battMon || ({})
+            readonly property var bmLive: bm.live || ({})
+            readonly property var bmAvg: bm.averages || ({})
+            readonly property var bmPd: bm.powerdevil || ({})
+            readonly property var bmWarnings: bm.warnings || []
+            readonly property var bmTopCum: bm.top_cumulative || []
+            readonly property var bmHourly: bm.hourly || []
+
+            Kirigami.InlineMessage {
+                Layout.fillWidth: true
+                Layout.margins: Kirigami.Units.largeSpacing
+                type: Kirigami.MessageType.Error
+                text: kcm.battMonError
+                visible: kcm.battMonError && kcm.battMonError.length > 0
+            }
+
+            Kirigami.InlineMessage {
+                Layout.fillWidth: true
+                Layout.margins: Kirigami.Units.largeSpacing
+                type: Kirigami.MessageType.Warning
+                text: battMonCol.bmWarnings.join("\n")
+                visible: battMonCol.bmWarnings.length > 0
+            }
+
+            FormCard.FormHeader { title: i18n("Live Draw & Sleep Health") }
+            FormCard.FormCard {
+                FormCard.FormTextDelegate {
+                    text: i18n("Live Power")
+                    description: {
+                        const lv = battMonCol.bmLive
+                        if (lv.pct === undefined) return i18n("Loading…")
+                        const w = Number(lv.w || 0).toFixed(2)
+                        const ma = Math.round(Number(lv.ma || 0))
+                        const v = (Number(lv.mv || 0) / 1000).toFixed(2)
+                        const t = Number(lv.temp_c || 0).toFixed(1)
+                        const sign = ma > 0 ? "+" : ""
+                        return `${lv.pct}% (${lv.status}) · ${sign}${w} W (${sign}${ma} mA @ ${v} V) · ${t} °C`
+                    }
+                }
+                FormCard.FormDelegateSeparator {}
+                FormCard.FormTextDelegate {
+                    text: i18n("Estimated Remaining")
+                    description: battMonCol.bm.est_hours !== undefined && battMonCol.bm.est_hours !== null
+                        ? i18n("~%1 hours at current draw", Number(battMonCol.bm.est_hours).toFixed(1))
+                        : (battMonCol.bmLive.status === "Charging" ? i18n("Charging") : i18n("—"))
+                }
+                FormCard.FormDelegateSeparator {}
+                FormCard.FormTextDelegate {
+                    text: i18n("s2idle Deep Standby")
+                    description: {
+                        const lv = battMonCol.bmLive
+                        const pd = battMonCol.bmPd
+                        if (lv.s2idle_ok === undefined) return i18n("—")
+                        const hrs = (Number(lv.uptime_sec || 0) / 3600).toFixed(1)
+                        const pdOk = !pd.exists
+                            ? i18n("PowerDevil: defaults (no powerdevilrc)")
+                            : (pd.battery_auto_suspend
+                                ? i18n("Auto-suspend ON (%1s)", pd.timeout_sec || 0)
+                                : i18n("Auto-suspend OFF in powerdevilrc"))
+                        return `${lv.s2idle_ok} sleeps (${lv.s2idle_fail} fail) in ${hrs} h · ${pdOk}`
+                    }
+                }
+                FormCard.FormDelegateSeparator {}
+                FormCard.FormTextDelegate {
+                    text: i18n("Drain Averages")
+                    description: {
+                        const avg = battMonCol.bmAvg
+                        const onMa = avg.screen_on_ma !== undefined && avg.screen_on_ma !== null ? `${Math.round(avg.screen_on_ma)} mA` : "—"
+                        const offMa = avg.screen_off_ma !== undefined && avg.screen_off_ma !== null ? `${Math.round(avg.screen_off_ma)} mA` : "—"
+                        const slpMa = avg.s2idle_ma !== undefined && avg.s2idle_ma !== null ? `${Math.round(avg.s2idle_ma)} mA` : "—"
+                        return i18n("Screen On: %1 · Screen Off Awake: %2 · s2idle: %3 (%4 samples)", onMa, offMa, slpMa, avg.samples || 0)
+                    }
+                }
+                FormCard.FormDelegateSeparator {}
+                FormCard.FormTextDelegate {
+                    text: i18n("Background State")
+                    description: i18n("Droidloom: %1 · Double-Tap Wake: %2",
+                        battMonCol.bm.droidloom ? i18n("Running") : i18n("Stopped"),
+                        battMonCol.bmLive.dt2w || "unknown")
+                }
+                FormCard.FormDelegateSeparator {}
+                FormCard.FormButtonDelegate {
+                    text: kcm.battMonBusy ? i18n("Refreshing…") : i18n("Refresh Battery Monitor")
+                    icon.name: "view-refresh"
+                    trailingLogo.visible: false
+                    enabled: !kcm.battMonBusy
+                    onClicked: kcm.refreshBattMon()
+                }
+            }
+
+            FormCard.FormHeader { title: i18n("Top CPU Consumers (Since Boot)") }
+            FormCard.FormCard {
+                Repeater {
+                    model: battMonCol.bmTopCum.slice(0, 6)
+                    delegate: ColumnLayout {
+                        spacing: 0
+                        Layout.fillWidth: true
+                        FormCard.FormDelegateSeparator { visible: index > 0 }
+                        FormCard.FormTextDelegate {
+                            text: modelData.android ? `${modelData.comm} [Android]` : modelData.comm
+                            description: i18n("%1 s CPU time", Number(modelData.cpu_sec || 0).toFixed(1))
+                        }
+                    }
+                }
+            }
+
+            FormCard.FormHeader {
+                title: battMonCol.bm.history_source === "powerlog"
+                    ? i18n("Hourly Drain History (from powerlog)")
+                    : i18n("Hourly Drain History (last 12 h)")
+            }
+            FormCard.FormCard {
+                Repeater {
+                    model: battMonCol.bmHourly.slice().reverse()
+                    delegate: ColumnLayout {
+                        spacing: 0
+                        Layout.fillWidth: true
+                        FormCard.FormDelegateSeparator { visible: index > 0 }
+                        FormCard.FormTextDelegate {
+                            text: {
+                                const d = Number(modelData.delta_pct || 0)
+                                const ds = d > 0 ? `+${d}%` : `${d}%`
+                                return `${modelData.hour}  ·  ${modelData.start_pct}% → ${modelData.end_pct}% (${ds})`
+                            }
+                            description: {
+                                const ma = Math.round(Number(modelData.avg_ma || 0))
+                                const w = Number(modelData.avg_w || 0).toFixed(2)
+                                const s = ma > 0 ? "+" : ""
+                                return `${s}${ma} mA (${s}${w} W) · s2idle: ${modelData.s2idle || 0} · ${modelData.status || ""}`
+                            }
+                        }
+                    }
                 }
             }
         }

@@ -1,0 +1,15 @@
+[Unit]
+Description=Y700 Isolated WirePlumber Camera Monitor (libcamera only)
+PartOf=graphical-session.target
+After=pipewire.service wireplumber.service
+ConditionPathExists=!/var/lib/y700/privacy/camera.blocked
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/wireplumber -p y700-camera
+Restart=on-failure
+RestartSec=2
+TimeoutStopSec=3
+
+[Install]
+WantedBy=graphical-session.target

@@ -1,0 +1,9 @@
+{
+    "name": "ff2mpv",
+    "description": "Play Firefox video URLs in mpv using qcom-iris hardware video decoding",
+    "path": "/usr/local/bin/ff2mpv",
+    "type": "stdio",
+    "allowed_extensions": [
+        "ff2mpv@yossarian.net"
+    ]
+}

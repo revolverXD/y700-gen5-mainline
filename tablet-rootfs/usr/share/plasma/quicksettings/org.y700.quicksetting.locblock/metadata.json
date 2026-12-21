@@ -1,0 +1,11 @@
+{
+    "KPackageStructure": "KPackage/GenericQML",
+    "KPlugin": {
+        "Authors": [{ "Name": "Y700 Gen 5" }],
+        "Description": "Privacy kill switch for Location (GeoClue) access",
+        "Icon": "mark-location",
+        "Id": "org.y700.quicksetting.locblock",
+        "License": "GPL-2.0-or-later",
+        "Name": "Location"
+    }
+}

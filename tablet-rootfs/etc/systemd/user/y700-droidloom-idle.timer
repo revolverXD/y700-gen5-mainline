@@ -1,0 +1,11 @@
+[Unit]
+Description=Y700 Droidloom Idle Auto-Eviction Timer (zero wakeups in s2idle)
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=60s
+AccuracySec=15s
+WakeSystem=false
+
+[Install]
+WantedBy=timers.target

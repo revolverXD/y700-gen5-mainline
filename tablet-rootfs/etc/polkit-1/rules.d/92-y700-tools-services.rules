@@ -16,7 +16,11 @@ polkit.addRule(function(action, subject) {
             "y700-zram.service",
             "y700-sd-retimer.service",
             "y700-double-tap-wake.service",
-            "y700-gyro.service"
+            "y700-gyro.service",
+            "y700-privacy-cam-block.service",
+            "y700-privacy-cam-allow.service",
+            "y700-privacy-loc-block.service",
+            "y700-privacy-loc-allow.service"
         ];
         var allowedVerbs = ["start", "stop", "restart"];
         if (allowedUnits.indexOf(unit) !== -1 && allowedVerbs.indexOf(verb) !== -1) {

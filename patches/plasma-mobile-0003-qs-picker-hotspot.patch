@@ -1,0 +1,233 @@
+diff --git a/components/mobileshell/qml/actiondrawer/private/BrightnessItem.qml b/components/mobileshell/qml/actiondrawer/private/BrightnessItem.qml
+index 243348c..0145232 100644
+--- a/components/mobileshell/qml/actiondrawer/private/BrightnessItem.qml
++++ b/components/mobileshell/qml/actiondrawer/private/BrightnessItem.qml
+@@ -21,6 +21,11 @@ Item {
+     visible: screenBrightness.brightnessAvailable
+ 
+     property double brightnessPressedValue: 1
++    // Unified Extra Dim zone: left 22% of slider maps 0..-dimSpan -> KWin dimming 95%..15%
++    readonly property int dimSpan: Math.max(100, Math.round(screenBrightness.maxBrightness * 0.22))
++    property int extraDimPct: 100
++    property int pendingDimPct: -1
++
+     Behavior on brightnessPressedValue {
+         NumberAnimation {
+             duration: Kirigami.Units.longDuration * 2
+@@ -32,6 +37,33 @@ Item {
+         id: screenBrightness
+     }
+ 
++    Timer {
++        id: dimApplyTimer
++        interval: 120
++        repeat: false
++        onTriggered: {
++            if (root.pendingDimPct >= 15 && root.pendingDimPct <= 100) {
++                const target = root.pendingDimPct;
++                root.pendingDimPct = -1;
++                if (target !== root.extraDimPct) {
++                    root.extraDimPct = target;
++                    if (target >= 100) {
++                        MobileShell.ShellUtil.executeCommand("/usr/local/bin/y700-extra-dim set off");
++                    } else {
++                        MobileShell.ShellUtil.executeCommand("/usr/local/bin/y700-extra-dim set " + target);
++                    }
++                }
++            }
++        }
++    }
++
++    function scheduleExtraDim(pct) {
++        root.pendingDimPct = Math.max(15, Math.min(100, Math.round(pct)));
++        if (!dimApplyTimer.running) {
++            dimApplyTimer.start();
++        }
++    }
++
+     MobileShell.PanelBackground {
+         anchors.fill: parent
+         anchors.leftMargin: -Kirigami.Units.smallSpacing
+@@ -59,23 +91,44 @@ Item {
+             Layout.leftMargin: Kirigami.Units.smallSpacing
+             Layout.preferredWidth: Kirigami.Units.iconSizes.smallMedium
+             Layout.preferredHeight: width
+-            source: "low-brightness"
++            source: root.extraDimPct < 100 ? "brightness-low" : "low-brightness"
++            color: root.extraDimPct < 100 ? Kirigami.Theme.highlightColor : Kirigami.Theme.textColor
+         }
+ 
+         PC3.Slider {
+             id: brightnessSlider
+             Layout.fillWidth: true
+-            from: 1
++            from: -root.dimSpan
+             to: screenBrightness.maxBrightness
+             value: screenBrightness.brightness
+-            onMoved: screenBrightness.brightness = value;
++
++            onMoved: {
++                if (value >= 1) {
++                    screenBrightness.brightness = Math.round(value);
++                    if (root.extraDimPct < 100) {
++                        root.scheduleExtraDim(100);
++                    }
++                } else {
++                    if (screenBrightness.brightness !== 1) {
++                        screenBrightness.brightness = 1;
++                    }
++                    // value in [0 .. -dimSpan] -> dimming in [95 .. 15]
++                    const ratio = Math.min(1.0, Math.max(0.0, -value / root.dimSpan));
++                    const dim = Math.round(95 - ratio * 80);
++                    root.scheduleExtraDim(dim);
++                }
++            }
+ 
+             onPressedChanged: {
+                 if (pressed) {
+                     brightnessPressedTimer.restart();
+-                } else{
++                } else {
+                     brightnessPressedTimer.stop();
+                     brightnessPressedValue = 1;
++                    if (dimApplyTimer.running) {
++                        dimApplyTimer.stop();
++                        dimApplyTimer.triggered();
++                    }
+                 }
+             }
+ 
+@@ -90,12 +143,21 @@ Item {
+                 }
+             }
+ 
+-            // HACK: for some reason, the slider initial value doesn't set without being done after the component completes loading
++            // Sync from external brightness changes only when not in Extra Dim zone
++            Connections {
++                target: screenBrightness
++                function onBrightnessChanged() {
++                    if (!brightnessSlider.pressed && root.extraDimPct >= 100) {
++                        brightnessSlider.value = screenBrightness.brightness;
++                    }
++                }
++            }
++
+             Timer {
+                 interval: 0
+                 running: true
+                 repeat: false
+-                onTriggered: brightnessSlider.value = Qt.binding(() => screenBrightness.brightness)
++                onTriggered: brightnessSlider.value = screenBrightness.brightness
+             }
+         }
+ 
+diff --git a/components/mobileshell/qml/actiondrawer/private/QuickSettingsDelegate.qml b/components/mobileshell/qml/actiondrawer/private/QuickSettingsDelegate.qml
+index 10912ef..23dab3a 100644
+--- a/components/mobileshell/qml/actiondrawer/private/QuickSettingsDelegate.qml
++++ b/components/mobileshell/qml/actiondrawer/private/QuickSettingsDelegate.qml
+@@ -34,6 +34,7 @@ MobileShell.BaseItem {
+     // set by children
+     property var iconItem
+ 
++    readonly property bool hasPicker: root.settingsCommand && root.settingsCommand.indexOf("y700-picker:") === 0
+     readonly property string statusText: root.status ? root.status : (root.enabled ? i18nc("@info:status quick setting is on", "On") : i18nc("@info:status quick setting is off", "Off"))
+ 
+     Accessible.role: Accessible.Button
+@@ -75,11 +76,22 @@ MobileShell.BaseItem {
+         yScale: root.zoomScale
+     }
+ 
++    function openPicker() {
++        if (!root.hasPicker || root.restrictedPermissions) {
++            return;
++        }
++        const mode = root.settingsCommand.substring("y700-picker:".length);
++        closeRequested();
++        MobileShell.ShellUtil.executeCommand("/usr/local/bin/y700-qs-picker " + mode);
++    }
++
+     function delegateClick() {
+         if (root.toggle) {
+             root.toggle();
+         } else if (root.toggleFunction) {
+             root.toggleFunction();
++        } else if (root.hasPicker && !root.restrictedPermissions) {
++            openPicker();
+         } else if (root.settingsCommand && !root.restrictedPermissions) {
+             closeRequested();
+ 
+@@ -96,7 +108,9 @@ MobileShell.BaseItem {
+     }
+ 
+     function delegatePressAndHold() {
+-        if (root.settingsCommand && !root.restrictedPermissions) {
++        if (root.hasPicker && !root.restrictedPermissions) {
++            openPicker();
++        } else if (root.settingsCommand && !root.restrictedPermissions) {
+             closeRequested();
+             MobileShellState.ShellDBusClient.openAppLaunchAnimationWithPosition(
+                 __getCurrentScreenNumber(),
+diff --git a/components/mobileshell/qml/actiondrawer/private/QuickSettingsFullDelegate.qml b/components/mobileshell/qml/actiondrawer/private/QuickSettingsFullDelegate.qml
+index da08c56..23ca804 100644
+--- a/components/mobileshell/qml/actiondrawer/private/QuickSettingsFullDelegate.qml
++++ b/components/mobileshell/qml/actiondrawer/private/QuickSettingsFullDelegate.qml
+@@ -24,7 +24,7 @@ QuickSettingsDelegate {
+     iconItem: icon
+ 
+     // scale animation on press
+-    zoomScale: (ShellSettings.Settings.animationsEnabled && mouseArea.pressed) ? 0.9 : 1
++    zoomScale: (ShellSettings.Settings.animationsEnabled && (mouseArea.pressed || pickerArea.pressed)) ? 0.9 : 1
+ 
+     background: Item {
+         // very simple shadow for performance
+@@ -85,6 +85,7 @@ QuickSettingsDelegate {
+             id: column
+             spacing: Kirigami.Units.smallSpacing
+             anchors.right: parent.right
++            anchors.rightMargin: root.hasPicker ? pickerBadge.width + Kirigami.Units.smallSpacing : 0
+             anchors.left: parent.left
+             anchors.bottom: parent.bottom
+ 
+@@ -105,5 +106,42 @@ QuickSettingsDelegate {
+                 font.pointSize: Kirigami.Theme.defaultFont.pointSize * 0.75
+             }
+         }
++
++        // Bottom-right Android-style inline picker hotspot (Wi-Fi / Bluetooth)
++        MouseArea {
++            id: pickerArea
++            visible: root.hasPicker && !root.restrictedPermissions
++            z: 2
++            anchors.right: parent.right
++            anchors.bottom: parent.bottom
++            width: Math.max(44, pickerBadge.width + Kirigami.Units.largeSpacing)
++            height: Math.max(40, pickerBadge.height + Kirigami.Units.largeSpacing)
++            cursorShape: Qt.PointingHandCursor
++
++            onPressed: haptics.buttonVibrate()
++            onClicked: root.openPicker()
++
++            Rectangle {
++                id: pickerBadge
++                anchors.right: parent.right
++                anchors.bottom: parent.bottom
++                width: 24
++                height: 22
++                radius: height / 2
++                color: pickerArea.pressed
++                    ? Qt.rgba(Kirigami.Theme.textColor.r, Kirigami.Theme.textColor.g, Kirigami.Theme.textColor.b, 0.28)
++                    : Qt.rgba(Kirigami.Theme.textColor.r, Kirigami.Theme.textColor.g, Kirigami.Theme.textColor.b, 0.14)
++                border.width: 1
++                border.color: Qt.rgba(Kirigami.Theme.textColor.r, Kirigami.Theme.textColor.g, Kirigami.Theme.textColor.b, 0.25)
++
++                Kirigami.Icon {
++                    anchors.centerIn: parent
++                    width: 14
++                    height: 14
++                    source: "go-down-symbolic"
++                    color: Kirigami.Theme.textColor
++                }
++            }
++        }
+     }
+ }

@@ -26,7 +26,8 @@ KCM.AbstractKCM {
         { title: i18n("Audio"),    icon: "audio-speakers" },
         { title: i18n("Sound EQ"), icon: "view-media-equalizer" },
         { title: i18n("Hardware"), icon: "preferences-system" },
-        { title: i18n("Services"), icon: "cpu" }
+        { title: i18n("Services"), icon: "cpu" },
+        { title: i18n("Privacy"),  icon: "security-high" }
     ]
 
     function selectMainTab(idx) {
@@ -47,6 +48,8 @@ KCM.AbstractKCM {
         } else if (idx === 5) {
             kcm.refreshNpu()
             kcm.refreshServices()
+        } else if (idx === 6) {
+            kcm.refreshPrivacy()
         }
     }
 
@@ -146,6 +149,9 @@ KCM.AbstractKCM {
                 ServicesTab {
                     kcm: root.kcmObj
                     subTab: root.kcmObj.initialTab === 5 ? root.kcmObj.initialSubTab : 0
+                }
+                PrivacyTab {
+                    kcm: root.kcmObj
                 }
             }
         }

@@ -1,0 +1,51 @@
+#!/usr/bin/env python3
+"""ff2mpv native messaging host for Firefox -> mpv (with qcom-iris HW decode)."""
+
+import json
+import struct
+import subprocess
+import sys
+from urllib.parse import urlparse
+
+
+def read_msg():
+    raw_len = sys.stdin.buffer.read(4)
+    if len(raw_len) < 4:
+        return None
+    msg_len = struct.unpack("@I", raw_len)[0]
+    if msg_len <= 0 or msg_len > 1024 * 1024:
+        return None
+    data = sys.stdin.buffer.read(msg_len)
+    return json.loads(data.decode("utf-8"))
+
+
+def send_msg(obj):
+    encoded = json.dumps(obj).encode("utf-8")
+    sys.stdout.buffer.write(struct.pack("@I", len(encoded)))
+    sys.stdout.buffer.write(encoded)
+    sys.stdout.buffer.flush()
+
+
+def main():
+    msg = read_msg()
+    if not isinstance(msg, dict):
+        return 0
+    url = str(msg.get("url", "")).strip()
+    scheme = urlparse(url).scheme.lower()
+    if scheme not in ("http", "https"):
+        send_msg({"error": "unsupported URL scheme"})
+        return 0
+
+    subprocess.Popen(
+        ["/usr/bin/mpv", "--force-window=immediate", "--no-terminal", "--", url],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    send_msg({"url": url})
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

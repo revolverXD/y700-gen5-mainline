@@ -1,0 +1,670 @@
+#!/usr/bin/env python3
+"""Y700 Gen 5 lightweight battery & drain monitor (y700-battmon).
+
+Subcommands:
+  sample           Append one 60s telemetry snapshot to /var/log/y700-battmon.jsonl
+                   (invoked by y700-battmon.timer with WakeSystem=false).
+  report [--json]  Print live drain, sleep health, blockers, top consumers, and
+                   hourly drain history (merges y700-battmon.jsonl with legacy
+                   /var/log/y700-power.log so history is available immediately).
+"""
+
+import configparser
+import datetime
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from collections import OrderedDict
+from pathlib import Path
+
+BAT_DIR = Path("/sys/class/power_supply/qcom-battmgr-bat")
+USB_DIR = Path("/sys/class/power_supply/qcom-battmgr-usb")
+BL_DIR = Path("/sys/class/backlight/aw99706-backlight")
+SUSP_DIR = Path("/sys/power/suspend_stats")
+SPI_WAKE = Path("/sys/bus/spi/devices/spi0.0/power/wakeup")
+SYSMON_JSON = Path("/run/y700-sysmon.json")
+LOG_PATH = Path("/var/log/y700-battmon.jsonl")
+LEGACY_LOG = Path("/var/log/y700-power.log")
+STATE_PATH = Path("/run/y700-battmon-prev.json")
+MAX_LOG_LINES = 2000  # ~33 hours at 60s interval
+
+ANDROID_PROCS = {
+    "surfaceflinger",
+    "system_server",
+    "android.hardwar",
+    "audioserver",
+    "cameraserver",
+    "mediaserver",
+    "media.codec",
+    "media.swcodec",
+    "zygote64",
+    "zygote",
+    "logd",
+    "servicemanager",
+    "hwservicemanage",
+    "droidloomd",
+}
+
+
+def read_text(path: Path, default: str = "") -> str:
+    try:
+        return path.read_text().strip()
+    except OSError:
+        return default
+
+
+def read_int(path: Path, default: int = 0) -> int:
+    try:
+        return int(path.read_text().strip())
+    except (OSError, ValueError):
+        return default
+
+
+def parse_usb_type() -> str:
+    raw = read_text(USB_DIR / "usb_type", "Unknown")
+    m = re.search(r"\[([^\]]+)\]", raw)
+    return m.group(1) if m else raw
+
+
+def read_proc_cpu_ticks() -> dict[int, tuple[str, int]]:
+    """Read (comm, utime+stime ticks) for all processes from /proc without forking."""
+    out: dict[int, tuple[str, int]] = {}
+    try:
+        entries = os.listdir("/proc")
+    except OSError:
+        return out
+    for name in entries:
+        if not name.isdigit():
+            continue
+        pid = int(name)
+        try:
+            stat = Path(f"/proc/{pid}/stat").read_text()
+            rp = stat.rfind(")")
+            if rp < 0:
+                continue
+            lp = stat.find("(")
+            comm = stat[lp + 1 : rp]
+            fields = stat[rp + 2 :].split()
+            ticks = int(fields[11]) + int(fields[12])
+            out[pid] = (comm, ticks)
+        except (OSError, ValueError, IndexError):
+            continue
+    return out
+
+
+def compute_top_cpu(limit: int = 8) -> tuple[list[dict], list[dict], bool]:
+    """Return (top_recent, top_cumulative, droidloom_running)."""
+    clk_tck = os.sysconf(os.sysconf_names["SC_CLK_TCK"])
+    now = time.monotonic()
+    cur = read_proc_cpu_ticks()
+
+    droidloom_running = any(
+        comm in ("surfaceflinger", "system_server") for comm, _ in cur.values()
+    )
+
+    # Aggregate cumulative CPU seconds by comm
+    cum_by_comm: dict[str, float] = {}
+    for comm, ticks in cur.values():
+        if ticks <= 0:
+            continue
+        cum_by_comm[comm] = cum_by_comm.get(comm, 0.0) + ticks / clk_tck
+
+    top_cum = [
+        {
+            "comm": comm,
+            "cpu_sec": round(sec, 1),
+            "android": comm in ANDROID_PROCS or comm.startswith("android."),
+        }
+        for comm, sec in sorted(cum_by_comm.items(), key=lambda x: x[1], reverse=True)[
+            :limit
+        ]
+    ]
+
+    # Delta vs previous snapshot in /run/y700-battmon-prev.json
+    top_recent: list[dict] = []
+    prev_data = None
+    try:
+        prev_data = json.loads(STATE_PATH.read_text())
+    except (OSError, ValueError):
+        prev_data = None
+
+    if prev_data and isinstance(prev_data, dict):
+        dt = now - float(prev_data.get("mono", 0.0))
+        prev_ticks = prev_data.get("ticks", {})
+        if 1.0 <= dt <= 600.0:
+            delta_by_comm: dict[str, float] = {}
+            for pid, (comm, ticks) in cur.items():
+                old = prev_ticks.get(str(pid))
+                if old is not None and ticks >= old:
+                    d = ticks - old
+                    if d > 0:
+                        delta_by_comm[comm] = delta_by_comm.get(comm, 0.0) + d
+            for comm, d_ticks in sorted(
+                delta_by_comm.items(), key=lambda x: x[1], reverse=True
+            )[:limit]:
+                pct = (d_ticks / clk_tck) / dt * 100.0
+                if pct >= 0.05:
+                    top_recent.append(
+                        {
+                            "comm": comm,
+                            "cpu_pct": round(pct, 2),
+                            "android": comm in ANDROID_PROCS
+                            or comm.startswith("android."),
+                        }
+                    )
+
+    return top_recent, top_cum, droidloom_running
+
+
+def save_proc_state(cur: dict[int, tuple[str, int]]) -> None:
+    payload = {
+        "mono": time.monotonic(),
+        "ticks": {str(pid): ticks for pid, (_, ticks) in cur.items() if ticks > 0},
+    }
+    tmp = STATE_PATH.with_suffix(".tmp")
+    try:
+        tmp.write_text(json.dumps(payload))
+        os.replace(tmp, STATE_PATH)
+    except OSError:
+        pass
+
+
+def get_gpu_busy() -> int | None:
+    try:
+        data = json.loads(SYSMON_JSON.read_text())
+        if "gpu_busy" in data:
+            return int(data["gpu_busy"])
+        if "busy" in data:
+            return int(data["busy"])
+    except (OSError, ValueError, TypeError):
+        pass
+    return None
+
+
+def collect_live_metrics() -> dict:
+    pct = read_int(BAT_DIR / "capacity", -1)
+    status = read_text(BAT_DIR / "status", "Unknown")
+    ua = read_int(BAT_DIR / "current_now", 0)
+    uv = read_int(BAT_DIR / "voltage_now", 0)
+    temp_raw = read_int(BAT_DIR / "temp", 0)
+    charge_uah = read_int(BAT_DIR / "charge_counter", 0)
+    mw = round((ua * uv) / 1e9) if uv > 0 else 0
+
+    usb_online = read_int(USB_DIR / "online", 0) == 1
+    usb_type = parse_usb_type()
+    usb_ua = read_int(USB_DIR / "current_now", 0)
+    usb_uv = read_int(USB_DIR / "voltage_now", 0)
+
+    bl_power = read_int(BL_DIR / "bl_power", 0)
+    brightness = read_int(BL_DIR / "brightness", 0)
+    screen_on = bl_power == 0
+
+    s2idle_ok = read_int(SUSP_DIR / "success", 0)
+    s2idle_fail = read_int(SUSP_DIR / "fail", 0)
+    dt2w = read_text(SPI_WAKE, "unknown")
+
+    uptime_sec = 0.0
+    try:
+        uptime_sec = float(Path("/proc/uptime").read_text().split()[0])
+    except (OSError, ValueError, IndexError):
+        pass
+
+    return {
+        "ts": int(time.time()),
+        "iso": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "pct": pct,
+        "status": status,
+        "ma": round(ua / 1000.0, 1),
+        "mv": round(uv / 1000.0, 1),
+        "mw": mw,
+        "w": round(mw / 1000.0, 2),
+        "temp_c": round(temp_raw / 10.0, 1),
+        "charge_mah": round(charge_uah / 1000.0, 1),
+        "usb_online": usb_online,
+        "usb_type": usb_type,
+        "usb_ma": round(usb_ua / 1000.0, 1),
+        "usb_mv": round(usb_uv / 1000.0, 1),
+        "screen_on": screen_on,
+        "brightness": brightness,
+        "s2idle_ok": s2idle_ok,
+        "s2idle_fail": s2idle_fail,
+        "dt2w": dt2w,
+        "gpu_busy": get_gpu_busy(),
+        "uptime_sec": round(uptime_sec),
+    }
+
+
+def check_powerdevil_autosuspend() -> dict:
+    """Inspect user's powerdevilrc for Battery auto-suspend configuration."""
+    home = Path(os.environ.get("HOME", "/home/david"))
+    if os.geteuid() == 0 and Path("/home/david").is_dir():
+        home = Path("/home/david")
+    rc = home / ".config" / "powerdevilrc"
+    if not rc.exists():
+        return {
+            "exists": False,
+            "battery_auto_suspend": False,
+            "action": 0,
+            "timeout_sec": 0,
+            "display_off_sec": 0,
+        }
+    cp = configparser.ConfigParser(interpolation=None)
+    cp.optionxform = str  # preserve case
+    try:
+        cp.read(rc)
+    except configparser.Error:
+        return {
+            "exists": True,
+            "battery_auto_suspend": False,
+            "action": 0,
+            "timeout_sec": 0,
+            "display_off_sec": 0,
+        }
+
+    sect_susp = "Battery][SuspendAndShutdown"
+    sect_disp = "Battery][Display"
+    action = 0
+    timeout_sec = 0
+    disp_sec = 0
+    if cp.has_section(sect_susp):
+        try:
+            timeout_sec = int(
+                cp.get(sect_susp, "AutoSuspendIdleTimeoutSec", fallback="0")
+            )
+        except ValueError:
+            timeout_sec = 0
+        # KConfig omits AutoSuspendAction when set to the default (1 = Sleep)
+        default_action = "1" if timeout_sec > 0 else "0"
+        try:
+            action = int(cp.get(sect_susp, "AutoSuspendAction", fallback=default_action))
+        except ValueError:
+            action = 0
+    if cp.has_section(sect_disp):
+        try:
+            disp_sec = int(cp.get(sect_disp, "TurnOffDisplayIdleTimeoutSec", fallback="0"))
+        except ValueError:
+            disp_sec = 0
+
+    return {
+        "exists": True,
+        "battery_auto_suspend": action != 0 and timeout_sec > 0,
+        "action": action,
+        "timeout_sec": timeout_sec,
+        "display_off_sec": disp_sec,
+    }
+
+
+def check_can_suspend() -> str:
+    try:
+        out = subprocess.check_output(
+            [
+                "busctl",
+                "call",
+                "org.freedesktop.login1",
+                "/org/freedesktop/login1",
+                "org.freedesktop.login1.Manager",
+                "CanSuspend",
+            ],
+            text=True,
+            timeout=2,
+            stderr=subprocess.DEVNULL,
+        ).strip()
+        m = re.search(r'"([^"]+)"', out)
+        return m.group(1) if m else out
+    except (OSError, subprocess.SubprocessError):
+        return "unknown"
+
+
+def get_sleep_blockers() -> list[dict]:
+    """Return active systemd-inhibit blockers for sleep/idle (excluding standard delay/key handlers)."""
+    blockers: list[dict] = []
+    try:
+        out = subprocess.check_output(
+            ["systemd-inhibit", "--list", "--no-legend", "--no-pager"],
+            text=True,
+            timeout=3,
+            stderr=subprocess.DEVNULL,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return blockers
+
+    for line in out.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        parts = line.split()
+        if len(parts) < 6:
+            continue
+        mode = parts[-1]
+        if mode != "block":
+            continue
+        # Find WHAT token (contains sleep or idle)
+        what = ""
+        who = parts[0]
+        for tok in parts[3:-1]:
+            if "sleep" in tok or "idle" in tok:
+                what = tok
+                break
+        if not what:
+            continue
+        # Ignore PowerDevil's normal power-key handler
+        if "handle-power-key" in what and "sleep" not in what and "idle" not in what:
+            continue
+        blockers.append({"who": who, "what": what, "mode": mode})
+    return blockers
+
+
+def load_jsonl_samples() -> list[dict]:
+    samples: list[dict] = []
+    if not LOG_PATH.exists():
+        return samples
+    try:
+        for line in LOG_PATH.read_text().splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                samples.append(json.loads(line))
+            except ValueError:
+                continue
+    except OSError:
+        pass
+    return samples
+
+
+def load_legacy_hourly(limit: int = 12) -> list[dict]:
+    """Parse /var/log/y700-power.log into hourly buckets as fallback before battmon has history."""
+    if not LEGACY_LOG.exists():
+        return []
+    try:
+        # Read last ~6000 lines (~16.6 hours at 10s interval)
+        with LEGACY_LOG.open("rb") as f:
+            f.seek(0, os.SEEK_END)
+            size = f.tell()
+            f.seek(max(0, size - 650_000))
+            chunk = f.read().decode("utf-8", errors="replace")
+    except OSError:
+        return []
+
+    buckets: list[dict] = []
+    rx = re.compile(
+        r"^(\d\d):\d\d:\d\d\s+usb=(\d)\s+\S+\s+\S+\s+\S+\s+\S+\s+bat=(\d+)%\s+(\S+)\s+(\d+)uV\s+(-?\d+)uA"
+    )
+    for line in chunk.splitlines():
+        m = rx.match(line)
+        if not m:
+            continue
+        hr = f"{m.group(1)}:00"
+        pct = int(m.group(3))
+        status = m.group(4)
+        uv = int(m.group(5))
+        ua = int(m.group(6))
+        mw = (ua * uv) / 1e9
+        if not buckets or buckets[-1]["hour"] != hr:
+            buckets.append(
+                {
+                    "hour": hr,
+                    "start_pct": pct,
+                    "end_pct": pct,
+                    "sum_ma": 0.0,
+                    "sum_mw": 0.0,
+                    "n": 0,
+                    "s2idle_delta": 0,
+                    "status": status,
+                }
+            )
+        b = buckets[-1]
+        b["end_pct"] = pct
+        b["sum_ma"] += ua / 1000.0
+        b["sum_mw"] += mw
+        b["n"] += 1
+        b["status"] = status
+
+    out = []
+    for b in buckets[-limit:]:
+        n = max(1, b["n"])
+        out.append(
+            {
+                "hour": b["hour"],
+                "start_pct": b["start_pct"],
+                "end_pct": b["end_pct"],
+                "delta_pct": b["end_pct"] - b["start_pct"],
+                "avg_ma": round(b["sum_ma"] / n, 1),
+                "avg_w": round(b["sum_mw"] / n / 1000.0, 2),
+                "samples": b["n"],
+                "s2idle": b["s2idle_delta"],
+                "status": b["status"],
+            }
+        )
+    return out
+
+
+def summarize_samples(samples: list[dict], limit_hours: int = 12) -> dict:
+    screen_on_ma = []
+    screen_off_ma = []
+    sleep_est_ma = []
+    buckets: OrderedDict[str, dict] = OrderedDict()
+
+    prev = None
+    for s in samples:
+        ma = float(s.get("ma", 0.0))
+        mw = float(s.get("mw", 0.0))
+        status = s.get("status", "")
+        pct = int(s.get("pct", 0))
+        iso = s.get("iso", "")
+        hr = iso[11:13] + ":00" if len(iso) >= 13 else "??:00"
+        s2 = int(s.get("s2idle_ok", 0))
+
+        if status == "Discharging" and ma < 0:
+            if s.get("screen_on"):
+                screen_on_ma.append(abs(ma))
+            else:
+                screen_off_ma.append(abs(ma))
+
+        # Detect s2idle intervals between consecutive samples (gap > 90s & s2idle incremented)
+        if prev is not None:
+            dt = int(s.get("ts", 0)) - int(prev.get("ts", 0))
+            ds2 = s2 - int(prev.get("s2idle_ok", 0))
+            if dt > 90 and ds2 > 0 and status == "Discharging":
+                dmah = float(prev.get("charge_mah", 0.0)) - float(
+                    s.get("charge_mah", 0.0)
+                )
+                if dmah > 0:
+                    est_ma = dmah / (dt / 3600.0)
+                    if 1.0 <= est_ma <= 1000.0:
+                        sleep_est_ma.append(est_ma)
+
+        b = buckets.get(hr)
+        if b is None:
+            b = {
+                "hour": hr,
+                "start_pct": pct,
+                "end_pct": pct,
+                "sum_ma": 0.0,
+                "sum_mw": 0.0,
+                "n": 0,
+                "s2_start": s2,
+                "s2_end": s2,
+                "status": status,
+            }
+            buckets[hr] = b
+        b["end_pct"] = pct
+        b["sum_ma"] += ma
+        b["sum_mw"] += mw
+        b["n"] += 1
+        b["s2_end"] = s2
+        b["status"] = status
+        prev = s
+
+    hourly = []
+    for b in list(buckets.values())[-limit_hours:]:
+        n = max(1, b["n"])
+        hourly.append(
+            {
+                "hour": b["hour"],
+                "start_pct": b["start_pct"],
+                "end_pct": b["end_pct"],
+                "delta_pct": b["end_pct"] - b["start_pct"],
+                "avg_ma": round(b["sum_ma"] / n, 1),
+                "avg_w": round(b["sum_mw"] / n / 1000.0, 2),
+                "samples": b["n"],
+                "s2idle": max(0, b["s2_end"] - b["s2_start"]),
+                "status": b["status"],
+            }
+        )
+
+    return {
+        "sample_count": len(samples),
+        "screen_on_avg_ma": round(sum(screen_on_ma) / len(screen_on_ma), 1)
+        if screen_on_ma
+        else None,
+        "screen_off_avg_ma": round(sum(screen_off_ma) / len(screen_off_ma), 1)
+        if screen_off_ma
+        else None,
+        "s2idle_avg_ma": round(sum(sleep_est_ma) / len(sleep_est_ma), 1)
+        if sleep_est_ma
+        else None,
+        "hourly": hourly,
+    }
+
+
+def cmd_sample() -> int:
+    cur_ticks = read_proc_cpu_ticks()
+    top_recent, _, droidloom = compute_top_cpu(limit=3)
+    save_proc_state(cur_ticks)
+
+    entry = collect_live_metrics()
+    entry["droidloom"] = droidloom
+    entry["top"] = top_recent
+
+    LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
+    lines: list[str] = []
+    if LOG_PATH.exists():
+        try:
+            lines = LOG_PATH.read_text().splitlines()
+        except OSError:
+            lines = []
+    lines.append(json.dumps(entry, separators=(",", ":")))
+    if len(lines) > MAX_LOG_LINES:
+        lines = lines[-MAX_LOG_LINES:]
+    tmp = LOG_PATH.with_suffix(".tmp")
+    tmp.write_text("\n".join(lines) + "\n")
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, LOG_PATH)
+    return 0
+
+
+def build_report() -> dict:
+    live = collect_live_metrics()
+    top_recent, top_cum, droidloom = compute_top_cpu(limit=8)
+    pd = check_powerdevil_autosuspend()
+    can_suspend = check_can_suspend()
+    blockers = get_sleep_blockers()
+    samples = load_jsonl_samples()
+    summary = summarize_samples(samples, limit_hours=12)
+
+    # Fallback to legacy y700-power.log for hourly table if battmon has < 2 hours yet
+    hourly = summary["hourly"]
+    history_source = "battmon"
+    if len(hourly) < 2:
+        legacy = load_legacy_hourly(limit=12)
+        if legacy:
+            hourly = legacy
+            history_source = "powerlog"
+
+    # Estimate remaining hours at current draw (if discharging)
+    est_hours = None
+    if live["status"] == "Discharging" and live["ma"] < -20 and live["charge_mah"] > 0:
+        est_hours = round(live["charge_mah"] / abs(live["ma"]), 1)
+
+    warnings: list[str] = []
+    if can_suspend in ("no", "na"):
+        warnings.append(
+            f"systemd-logind CanSuspend is '{can_suspend}' (check if sleep.target / suspend.target is masked) — tablet cannot enter s2idle!"
+        )
+    if pd["exists"] and not pd["battery_auto_suspend"]:
+        warnings.append(
+            "PowerDevil Battery auto-suspend is disabled in ~/.config/powerdevilrc — tablet will stay awake (~150 mA / ~2%/hr) instead of entering s2idle."
+        )
+    elif not pd["exists"] and live["uptime_sec"] > 3600 and live["s2idle_ok"] == 0:
+        warnings.append(
+            "No ~/.config/powerdevilrc found and 0 s2idle sleeps so far — save a sleep timeout in System Settings -> Power Management if it does not auto-suspend."
+        )
+    if live["uptime_sec"] > 3600 and live["s2idle_ok"] == 0:
+        warnings.append(
+            f"0 successful s2idle sleeps in {round(live['uptime_sec'] / 3600, 1)} h uptime."
+        )
+    if blockers:
+        names = ", ".join(f"{b['who']} ({b['what']})" for b in blockers)
+        warnings.append(f"Active sleep blocker(s): {names}")
+    if droidloom:
+        warnings.append(
+            "Droidloom Android runtime is active in the background (adds wakeups & awake drain)."
+        )
+
+    return {
+        "live": live,
+        "est_hours": est_hours,
+        "droidloom": droidloom,
+        "powerdevil": pd,
+        "blockers": blockers,
+        "warnings": warnings,
+        "averages": {
+            "screen_on_ma": summary["screen_on_avg_ma"],
+            "screen_off_ma": summary["screen_off_avg_ma"],
+            "s2idle_ma": summary["s2idle_avg_ma"],
+            "samples": summary["sample_count"],
+        },
+        "top_recent": top_recent,
+        "top_cumulative": top_cum,
+        "hourly": hourly,
+        "history_source": history_source,
+    }
+
+
+def cmd_report(as_json: bool) -> int:
+    rep = build_report()
+    if as_json:
+        print(json.dumps(rep, indent=2))
+        return 0
+
+    lv = rep["live"]
+    print(
+        f"Battery: {lv['pct']}% ({lv['status']})  {lv['w']:+.2f} W ({lv['ma']:+.0f} mA @ {lv['mv']/1000:.2f} V)  {lv['temp_c']} °C"
+    )
+    if rep["est_hours"] is not None:
+        print(f"Estimated remaining at current draw: ~{rep['est_hours']} h")
+    print(
+        f"Screen: {'ON' if lv['screen_on'] else 'OFF'} (bl={lv['brightness']})  |  s2idle: {lv['s2idle_ok']} ok / {lv['s2idle_fail']} fail  |  DT2W: {lv['dt2w']}  |  Droidloom: {'RUNNING' if rep['droidloom'] else 'stopped'}"
+    )
+    if rep["warnings"]:
+        print("\nWarnings:")
+        for w in rep["warnings"]:
+            print(f"  ! {w}")
+    print("\nTop Cumulative CPU (since boot):")
+    for p in rep["top_cumulative"][:6]:
+        tag = " [Android]" if p["android"] else ""
+        print(f"  {p['comm']:<20} {p['cpu_sec']:>7.1f} s{tag}")
+    print(f"\nHourly Drain ({rep['history_source']}):")
+    for h in rep["hourly"]:
+        print(
+            f"  {h['hour']}  {h['start_pct']:>3}% -> {h['end_pct']:>3}% ({h['delta_pct']:+3}%)  avg {h['avg_ma']:+6.0f} mA ({h['avg_w']:+5.2f} W)  s2idle={h['s2idle']}  {h['status']}"
+        )
+    return 0
+
+
+def main() -> int:
+    args = sys.argv[1:]
+    if not args or args[0] == "report":
+        return cmd_report("--json" in args)
+    if args[0] == "sample":
+        return cmd_sample()
+    print("Usage: y700-battmon [sample | report [--json]]", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

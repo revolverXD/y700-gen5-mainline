@@ -16,6 +16,8 @@ from pathlib import Path
 from typing import Any
 
 SERVICE_NAME = "y700-double-tap-wake.service"
+SERVICE_UNIT = Path("/etc/systemd/system") / SERVICE_NAME
+SERVICE_WANT = Path("/etc/systemd/system/multi-user.target.wants") / SERVICE_NAME
 BACKLIGHT_POWER = Path("/sys/class/backlight/aw99706-backlight/bl_power")
 INPUT_EVENT_FMT = "llHHI"  # struct input_event on 64-bit Linux (24 bytes)
 INPUT_EVENT_SIZE = struct.calcsize(INPUT_EVENT_FMT)
@@ -146,6 +148,34 @@ def cmd_status() -> int:
     return 0
 
 
+def set_boot_enabled(enable: bool) -> None:
+    """Persist enabled/disabled state across reboots without calling systemctl enable/disable."""
+    try:
+        if enable:
+            SERVICE_WANT.parent.mkdir(parents=True, exist_ok=True)
+            if not SERVICE_WANT.exists() and not SERVICE_WANT.is_symlink():
+                SERVICE_WANT.symlink_to(SERVICE_UNIT)
+        else:
+            if SERVICE_WANT.exists() or SERVICE_WANT.is_symlink():
+                SERVICE_WANT.unlink()
+    except OSError:
+        pass
+
+
+def system_is_shutting_down() -> bool:
+    try:
+        proc = subprocess.run(
+            ["/usr/bin/systemctl", "is-system-running"],
+            capture_output=True,
+            text=True,
+            timeout=2,
+            check=False,
+        )
+        return proc.stdout.strip() == "stopping"
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 def run_daemon() -> int:
     stop_flag = False
 
@@ -156,12 +186,15 @@ def run_daemon() -> int:
     signal.signal(signal.SIGTERM, on_stop)
     signal.signal(signal.SIGINT, on_stop)
 
+    set_boot_enabled(True)
     write_wakeup("enabled")
     ev_path = find_wake_gesture_event()
     if ev_path is None:
         while not stop_flag:
             time.sleep(2.0)
         write_wakeup("disabled")
+        if not system_is_shutting_down():
+            set_boot_enabled(False)
         return 0
 
     fd = -1
@@ -177,7 +210,7 @@ def run_daemon() -> int:
                 continue
             try:
                 data = os.read(fd, INPUT_EVENT_SIZE)
-            except (InterruptedError, OSError):
+            except (OSError,):
                 continue
             if len(data) != INPUT_EVENT_SIZE:
                 continue
@@ -191,6 +224,8 @@ def run_daemon() -> int:
         if fd >= 0:
             os.close(fd)
         write_wakeup("disabled")
+        if not system_is_shutting_down():
+            set_boot_enabled(False)
     return 0
 
 

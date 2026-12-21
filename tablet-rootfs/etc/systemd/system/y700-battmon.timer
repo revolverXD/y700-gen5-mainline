@@ -1,0 +1,11 @@
+[Unit]
+Description=Y700 Battery & Drain Monitor 60s Sampler (zero wakeups in s2idle)
+
+[Timer]
+OnBootSec=15s
+OnUnitActiveSec=60s
+AccuracySec=10s
+WakeSystem=false
+
+[Install]
+WantedBy=timers.target

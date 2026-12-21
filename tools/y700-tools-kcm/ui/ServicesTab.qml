@@ -55,10 +55,44 @@ ColumnLayout {
                     text: i18n("Droidloom Session")
                     description: kcm.droidloomBusy
                         ? i18n("Starting / stopping Droidloom…")
-                        : (kcm.droidloomOn ? i18n("Running (synced with Waydroid Quick Tile)") : i18n("Stopped"))
+                        : (kcm.droidloomOn ? i18n("Running (synced with Waydroid Quick Tile)") : i18n("Stopped (launches automatically when you open an Android app)"))
                     checked: kcm.droidloomOn
                     enabled: !kcm.droidloomBusy
                     onToggled: kcm.setDroidloom(checked)
+                }
+
+                FormCard.FormDelegateSeparator {}
+
+                FormCard.FormSwitchDelegate {
+                    text: i18n("Start Droidloom on Boot")
+                    description: kcm.droidloomStartOnBoot
+                        ? i18n("Enabled — starts automatically at login")
+                        : i18n("Disabled — stays off until you open an Android app (saves battery)")
+                    checked: kcm.droidloomStartOnBoot
+                    onToggled: kcm.setDroidloomStartOnBoot(checked)
+                }
+
+                FormCard.FormDelegateSeparator {}
+
+                FormCard.FormComboBoxDelegate {
+                    text: i18n("Auto-Stop After Inactivity")
+                    description: i18n("Automatically stop Droidloom when no Android app is open or screen is off")
+                    textRole: "label"
+                    valueRole: "val"
+                    model: [
+                        { val: 0,   label: i18n("Off (Never auto-stop)") },
+                        { val: 15,  label: i18n("15 minutes") },
+                        { val: 30,  label: i18n("30 minutes (Recommended)") },
+                        { val: 60,  label: i18n("60 minutes") },
+                        { val: 120, label: i18n("2 hours") }
+                    ]
+                    currentIndex: {
+                        for (let i = 0; i < model.length; i++) {
+                            if (model[i].val === kcm.droidloomIdleMin) return i
+                        }
+                        return 2
+                    }
+                    onActivated: function(idx) { kcm.setDroidloomIdleMin(model[idx].val) }
                 }
 
                 FormCard.FormDelegateSeparator {}

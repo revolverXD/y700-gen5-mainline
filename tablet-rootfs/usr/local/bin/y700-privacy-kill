@@ -1,0 +1,254 @@
+#!/usr/bin/env python3
+"""Y700 Gen 5 Hardware/Subsystem Privacy Kill Switches (Mic, Camera, Location).
+
+Enforces real OS-level blocks:
+  mic      - Mutes all PipeWire Audio/Source nodes (internal + BT mics), persists in user state
+  camera   - Strips ACLs & sets 000 on qcom-camss /dev/video*, /dev/media*, /dev/v4l-subdev*
+             (explicitly preserves qcom-iris /dev/video0..1 HW video decoder/encoder!)
+  location - Masks & stops geoclue.service so D-Bus activation is denied
+
+Subcommands:
+  status [--json]
+  set <mic|camera|location> <allow|block>
+  toggle <mic|camera|location>
+  apply-root <cam-block|cam-allow|loc-block|loc-allow|restore>   (root only)
+  restore-mic                                                     (user login)
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+SYS_STATE_DIR = Path("/var/lib/y700/privacy")
+USER_STATE_DIR = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local" / "state")) / "y700"
+MIC_FLAG = USER_STATE_DIR / "mic.blocked"
+CAM_FLAG = SYS_STATE_DIR / "camera.blocked"
+LOC_FLAG = SYS_STATE_DIR / "location.blocked"
+
+
+def run_cmd(args: list[str], timeout: float = 5.0) -> tuple[int, str]:
+    try:
+        p = subprocess.run(args, capture_output=True, text=True, timeout=timeout, check=False)
+        return p.returncode, p.stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return 1, ""
+
+
+def find_camera_dev_nodes() -> list[Path]:
+    """Find qcom-camss / camera device nodes while EXCLUDING qcom-iris video codec."""
+    nodes: list[Path] = []
+    # 1. /dev/video* and /dev/v4l-subdev*
+    v4l_sys = Path("/sys/class/video4linux")
+    if v4l_sys.is_dir():
+        for entry in sorted(v4l_sys.iterdir()):
+            name = ""
+            try:
+                name = (entry / "name").read_text(encoding="utf-8", errors="ignore").strip().lower()
+            except OSError:
+                pass
+            # Preserve Qualcomm Iris hardware video decoder/encoder!
+            if "iris" in name or "venus" in name or "codec" in name:
+                continue
+            dev = Path("/dev") / entry.name
+            if dev.exists():
+                nodes.append(dev)
+    # 2. /dev/media* (camera media controller, exclude iris/venus)
+    media_sys = Path("/sys/bus/media/devices")
+    if media_sys.is_dir():
+        for entry in sorted(media_sys.iterdir()):
+            model = ""
+            try:
+                model = (entry / "model").read_text(encoding="utf-8", errors="ignore").strip().lower()
+            except OSError:
+                pass
+            if "iris" in model or "venus" in model:
+                continue
+            dev = Path("/dev") / entry.name
+            if dev.exists():
+                nodes.append(dev)
+    return nodes
+
+
+def is_mic_blocked() -> bool:
+    rc, out = run_cmd(["/usr/bin/wpctl", "get-volume", "@DEFAULT_AUDIO_SOURCE@"])
+    if rc == 0 and out:
+        return "[MUTED]" in out
+    return MIC_FLAG.exists()
+
+
+def is_cam_blocked() -> bool:
+    if CAM_FLAG.exists():
+        return True
+    nodes = find_camera_dev_nodes()
+    if not nodes:
+        return False
+    try:
+        return (nodes[0].stat().st_mode & 0o777) == 0
+    except OSError:
+        return False
+
+
+def is_loc_blocked() -> bool:
+    if LOC_FLAG.exists():
+        return True
+    rc, out = run_cmd(["/usr/bin/systemctl", "is-enabled", "geoclue.service"])
+    return "masked" in out
+
+
+def set_mic(block: bool) -> None:
+    USER_STATE_DIR.mkdir(parents=True, exist_ok=True)
+    if block:
+        MIC_FLAG.write_text("1\n", encoding="utf-8")
+    else:
+        MIC_FLAG.unlink(missing_ok=True)
+
+    flag = "1" if block else "0"
+    run_cmd(["/usr/bin/wpctl", "set-mute", "@DEFAULT_AUDIO_SOURCE@", flag])
+    # Also mute/unmute all Pulse/PipeWire sources (catches BT & USB mics too)
+    rc, out = run_cmd(["/usr/bin/pactl", "list", "short", "sources"])
+    if rc == 0 and out:
+        for line in out.splitlines():
+            parts = line.split("\t")
+            if len(parts) >= 2 and ".monitor" not in parts[1]:
+                run_cmd(["/usr/bin/pactl", "set-source-mute", parts[0], flag])
+
+
+def apply_cam_root(block: bool) -> None:
+    SYS_STATE_DIR.mkdir(parents=True, exist_ok=True)
+    nodes = find_camera_dev_nodes()
+    if block:
+        CAM_FLAG.write_text("1\n", encoding="utf-8")
+        for dev in nodes:
+            run_cmd(["/usr/bin/setfacl", "-b", str(dev)])
+            try:
+                os.chmod(dev, 0o000)
+            except OSError:
+                pass
+    else:
+        CAM_FLAG.unlink(missing_ok=True)
+        for dev in nodes:
+            try:
+                # Restore standard root:video device node permissions
+                os.chmod(dev, 0o660)  # nosec B103
+            except OSError:
+                pass
+        run_cmd(["/usr/bin/udevadm", "trigger", "--subsystem-match=video4linux", "--subsystem-match=media", "--action=change"])
+
+
+def apply_loc_root(block: bool) -> None:
+    SYS_STATE_DIR.mkdir(parents=True, exist_ok=True)
+    if block:
+        LOC_FLAG.write_text("1\n", encoding="utf-8")
+        run_cmd(["/usr/bin/systemctl", "mask", "--now", "geoclue.service"], timeout=10.0)
+    else:
+        LOC_FLAG.unlink(missing_ok=True)
+        run_cmd(["/usr/bin/systemctl", "unmask", "geoclue.service"], timeout=10.0)
+
+
+def set_sensor(sensor: str, block: bool) -> int:
+    if sensor == "mic":
+        set_mic(block)
+        return 0
+    if sensor == "camera":
+        if os.geteuid() == 0:
+            apply_cam_root(block)
+            return 0
+        if block:
+            # Stop isolated camera monitor first so it drops all open camera FDs cleanly
+            # WITHOUT touching main wireplumber or Bluetooth audio!
+            run_cmd(["/usr/bin/systemctl", "--user", "stop", "y700-camera-monitor.service"], timeout=10.0)
+            rc, _ = run_cmd(["/usr/bin/systemctl", "start", "y700-privacy-cam-block.service"], timeout=10.0)
+            return rc
+        else:
+            rc, _ = run_cmd(["/usr/bin/systemctl", "start", "y700-privacy-cam-allow.service"], timeout=10.0)
+            run_cmd(["/usr/bin/systemctl", "--user", "start", "y700-camera-monitor.service"], timeout=10.0)
+            return rc
+    if sensor == "location":
+        if os.geteuid() == 0:
+            apply_loc_root(block)
+            return 0
+        unit = "y700-privacy-loc-block.service" if block else "y700-privacy-loc-allow.service"
+        rc, _ = run_cmd(["/usr/bin/systemctl", "start", unit], timeout=10.0)
+        return rc
+    return 2
+
+
+def print_status(as_json: bool) -> int:
+    st = {
+        "mic": "blocked" if is_mic_blocked() else "allowed",
+        "camera": "blocked" if is_cam_blocked() else "allowed",
+        "location": "blocked" if is_loc_blocked() else "allowed",
+    }
+    if as_json:
+        print(json.dumps(st))
+    else:
+        for k, v in st.items():
+            print(f"{k}={v}")
+    return 0
+
+
+def main(argv: list[str]) -> int:
+    args = argv[1:]
+    if not args or args[0] == "status":
+        return print_status("--json" in args)
+
+    cmd = args[0].lower()
+    if cmd == "apply-root" and len(args) >= 2:
+        if os.geteuid() != 0:
+            print("apply-root requires root", file=sys.stderr)
+            return 1
+        op = args[1].lower()
+        if op == "cam-block":
+            apply_cam_root(True)
+        elif op == "cam-allow":
+            apply_cam_root(False)
+        elif op == "loc-block":
+            apply_loc_root(True)
+        elif op == "loc-allow":
+            apply_loc_root(False)
+        elif op == "restore":
+            if CAM_FLAG.exists():
+                apply_cam_root(True)
+            if LOC_FLAG.exists():
+                apply_loc_root(True)
+        else:
+            return 2
+        return 0
+
+    if cmd == "restore-mic":
+        if MIC_FLAG.exists():
+            set_mic(True)
+        return 0
+
+    if cmd == "set" and len(args) >= 3:
+        sensor = args[1].lower()
+        mode = args[2].lower()
+        if sensor not in ("mic", "camera", "location") or mode not in ("allow", "on", "block", "off"):
+            return 2
+        rc = set_sensor(sensor, mode in ("block", "off"))
+        print_status(False)
+        return rc
+
+    if cmd == "toggle" and len(args) >= 2:
+        sensor = args[1].lower()
+        if sensor == "mic":
+            rc = set_sensor("mic", not is_mic_blocked())
+        elif sensor == "camera":
+            rc = set_sensor("camera", not is_cam_blocked())
+        elif sensor == "location":
+            rc = set_sensor("location", not is_loc_blocked())
+        else:
+            return 2
+        print_status(False)
+        return rc
+
+    print("Usage: y700-privacy-kill <status [--json] | set <mic|camera|location> <allow|block> | toggle <sensor>>", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv))

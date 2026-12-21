@@ -1,0 +1,11 @@
+{
+    "KPackageStructure": "KPackage/GenericQML",
+    "KPlugin": {
+        "Authors": [{ "Name": "Y700 Gen 5" }],
+        "Description": "Privacy kill switch for Microphone access",
+        "Icon": "audio-input-microphone",
+        "Id": "org.y700.quicksetting.micblock",
+        "License": "GPL-2.0-or-later",
+        "Name": "Mic Access"
+    }
+}

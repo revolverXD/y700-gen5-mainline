@@ -1,0 +1,11 @@
+[Unit]
+Description=Y700 Privacy: Restore Microphone Kill Switch on Login
+PartOf=graphical-session.target
+After=graphical-session.target wireplumber.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/y700-privacy-kill restore-mic
+
+[Install]
+WantedBy=graphical-session.target

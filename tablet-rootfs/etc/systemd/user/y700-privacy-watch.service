@@ -1,0 +1,14 @@
+[Unit]
+Description=Y700 Live Privacy Access Watcher (Mic / Camera / Location)
+PartOf=graphical-session.target
+After=graphical-session.target pipewire.service wireplumber.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/y700-privacy-watch
+Restart=on-failure
+RestartSec=3
+Nice=15
+
+[Install]
+WantedBy=graphical-session.target

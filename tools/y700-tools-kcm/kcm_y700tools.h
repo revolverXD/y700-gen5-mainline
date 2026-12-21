@@ -30,6 +30,11 @@ class KcmY700Tools : public KQuickConfigModule
     Q_PROPERTY(QString zramText READ zramText NOTIFY perfChanged)
     Q_PROPERTY(QString zramSize READ zramSize NOTIFY perfChanged)
 
+    // Battery & drain monitor (y700-battmon)
+    Q_PROPERTY(QVariantMap battMon READ battMon NOTIFY battMonChanged)
+    Q_PROPERTY(bool battMonBusy READ battMonBusy NOTIFY battMonChanged)
+    Q_PROPERTY(QString battMonError READ battMonError NOTIFY battMonChanged)
+
     // Display & Sensors
     Q_PROPERTY(int refreshRate READ refreshRate NOTIFY displayChanged)
     Q_PROPERTY(bool doubleTapWakeOn READ doubleTapWakeOn NOTIFY displayChanged)
@@ -67,6 +72,8 @@ class KcmY700Tools : public KQuickConfigModule
 
     // Services: Droidloom + managed services
     Q_PROPERTY(bool droidloomOn READ droidloomOn NOTIFY servicesChanged)
+    Q_PROPERTY(bool droidloomStartOnBoot READ droidloomStartOnBoot NOTIFY servicesChanged)
+    Q_PROPERTY(int droidloomIdleMin READ droidloomIdleMin NOTIFY servicesChanged)
     Q_PROPERTY(bool droidloomBusy READ droidloomBusy NOTIFY servicesBusyChanged)
     Q_PROPERTY(QString droidloomStatusText READ droidloomStatusText NOTIFY servicesChanged)
     Q_PROPERTY(QString droidloomInstallText READ droidloomInstallText NOTIFY servicesChanged)
@@ -126,6 +133,15 @@ class KcmY700Tools : public KQuickConfigModule
     Q_PROPERTY(bool dspBusy READ dspBusy NOTIFY dspBusyChanged)
     Q_PROPERTY(QString dspError READ dspError NOTIFY dspErrorChanged)
 
+    // Privacy Center (y700-privacy-kill + y700-privacy-watch)
+    Q_PROPERTY(bool privacyMicAllowed READ privacyMicAllowed NOTIFY privacyChanged)
+    Q_PROPERTY(bool privacyCamAllowed READ privacyCamAllowed NOTIFY privacyChanged)
+    Q_PROPERTY(bool privacyLocAllowed READ privacyLocAllowed NOTIFY privacyChanged)
+    Q_PROPERTY(bool privacyBusy READ privacyBusy NOTIFY privacyChanged)
+    Q_PROPERTY(QString privacyError READ privacyError NOTIFY privacyChanged)
+    Q_PROPERTY(QVariantList privacyActive READ privacyActive NOTIFY privacyChanged)
+    Q_PROPERTY(QVariantList privacyHistory READ privacyHistory NOTIFY privacyChanged)
+
 public:
     explicit KcmY700Tools(QObject *parent, const KPluginMetaData &metaData);
     ~KcmY700Tools() override = default;
@@ -147,6 +163,10 @@ public:
     QString gpuText() const { return m_gpuText; }
     QString zramText() const { return m_zramText; }
     QString zramSize() const { return m_zramSize; }
+
+    QVariantMap battMon() const { return m_battMon; }
+    bool battMonBusy() const { return m_battMonBusy; }
+    QString battMonError() const { return m_battMonError; }
 
     int refreshRate() const { return m_refreshRate; }
     bool doubleTapWakeOn() const { return m_doubleTapWakeOn; }
@@ -181,6 +201,8 @@ public:
     QString ledRingStatusText() const { return m_ledRingStatusText; }
 
     bool droidloomOn() const { return m_droidloomOn; }
+    bool droidloomStartOnBoot() const { return m_droidloomStartOnBoot; }
+    int droidloomIdleMin() const { return m_droidloomIdleMin; }
     bool droidloomBusy() const { return m_droidloomBusy; }
     QString droidloomStatusText() const { return m_droidloomStatusText; }
     QString droidloomInstallText() const { return m_droidloomInstallText; }
@@ -239,6 +261,14 @@ public:
     bool dspBusy() const { return m_dspBusy; }
     QString dspError() const { return m_dspError; }
 
+    bool privacyMicAllowed() const { return m_privacyMicAllowed; }
+    bool privacyCamAllowed() const { return m_privacyCamAllowed; }
+    bool privacyLocAllowed() const { return m_privacyLocAllowed; }
+    bool privacyBusy() const { return m_privacyBusy; }
+    QString privacyError() const { return m_privacyError; }
+    QVariantList privacyActive() const { return m_privacyActive; }
+    QVariantList privacyHistory() const { return m_privacyHistory; }
+
     Q_INVOKABLE void refreshBattery();
     Q_INVOKABLE void setBypass(bool enable);
     Q_INVOKABLE void setChargeLimit(int pct);
@@ -274,6 +304,7 @@ public:
     Q_INVOKABLE void refreshPerf();
     Q_INVOKABLE void setPerfMode(const QString &mode);
     Q_INVOKABLE void setZramSize(const QString &size);
+    Q_INVOKABLE void refreshBattMon();
 
     Q_INVOKABLE void refreshDisplaySensors();
     Q_INVOKABLE void setRefreshRate(int hz);
@@ -312,6 +343,8 @@ public:
 
     Q_INVOKABLE void refreshServices();
     Q_INVOKABLE void setDroidloom(bool enable);
+    Q_INVOKABLE void setDroidloomStartOnBoot(bool enable);
+    Q_INVOKABLE void setDroidloomIdleMin(int minutes);
     Q_INVOKABLE void restartDroidloom();
     Q_INVOKABLE void copyDroidloomInstallCmd();
     Q_INVOKABLE void copyToClipboard(const QString &text);
@@ -320,6 +353,10 @@ public:
     Q_INVOKABLE void refreshCompat();
     Q_INVOKABLE void runCompatAction(const QString &action, const QString &label);
 
+    Q_INVOKABLE void refreshPrivacy();
+    Q_INVOKABLE void setPrivacySensor(const QString &sensor, bool allow);
+    Q_INVOKABLE void clearPrivacyHistory();
+
 Q_SIGNALS:
     void initialTabChanged();
     void batteryChanged();
@@ -327,6 +364,7 @@ Q_SIGNALS:
     void plugConfigChanged();
     void plugErrorChanged();
     void perfChanged();
+    void battMonChanged();
     void displayChanged();
     void sensorsChanged();
     void sensorActionBusyChanged();
@@ -352,6 +390,7 @@ Q_SIGNALS:
     void dspChanged();
     void dspBusyChanged();
     void dspErrorChanged();
+    void privacyChanged();
 
 private:
     void runAudioAction(const QStringList &args, bool isA2dp);
@@ -381,6 +420,9 @@ private:
     QString m_gpuText;
     QString m_zramText;
     QString m_zramSize = QStringLiteral("6G");
+    QVariantMap m_battMon;
+    bool m_battMonBusy = false;
+    QString m_battMonError;
 
     int m_refreshRate = 60;
     bool m_doubleTapWakeOn = false;
@@ -415,6 +457,8 @@ private:
     QString m_ledRingStatusText;
 
     bool m_droidloomOn = false;
+    bool m_droidloomStartOnBoot = false;
+    int m_droidloomIdleMin = 30;
     bool m_droidloomBusy = false;
     QString m_droidloomStatusText;
     QString m_droidloomInstallText;
@@ -472,4 +516,12 @@ private:
     bool m_dspBusy = false;
     QString m_dspError;
     QFileSystemWatcher m_dspWatcher;
+
+    bool m_privacyMicAllowed = true;
+    bool m_privacyCamAllowed = true;
+    bool m_privacyLocAllowed = true;
+    bool m_privacyBusy = false;
+    QString m_privacyError;
+    QVariantList m_privacyActive;
+    QVariantList m_privacyHistory;
 };

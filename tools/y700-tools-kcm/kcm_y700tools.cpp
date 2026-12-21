@@ -174,6 +174,8 @@ void KcmY700Tools::consumeInitialTab(int *mainTab, int *subTab)
         *mainTab = 0; *subTab = 0;
     } else if (val == QLatin1String("perf") || val == QLatin1String("thermal")) {
         *mainTab = 0; *subTab = 1;
+    } else if (val == QLatin1String("battmon") || val == QLatin1String("battery") || val == QLatin1String("drain")) {
+        *mainTab = 0; *subTab = 2;
     } else if (val == QLatin1String("display") || val == QLatin1String("refresh")) {
         *mainTab = 1; *subTab = 0;
     } else if (val == QLatin1String("sensors") || val == QLatin1String("gyro") || val == QLatin1String("lid")) {
@@ -198,6 +200,8 @@ void KcmY700Tools::consumeInitialTab(int *mainTab, int *subTab)
         *mainTab = 5; *subTab = 1;
     } else if (val == QLatin1String("services")) {
         *mainTab = 5; *subTab = 2;
+    } else if (val == QLatin1String("privacy")) {
+        *mainTab = 6; *subTab = 0;
     }
 }
 
@@ -264,6 +268,41 @@ void KcmY700Tools::refreshBattery()
     }
 
     Q_EMIT batteryChanged();
+}
+
+void KcmY700Tools::refreshBattMon()
+{
+    if (m_battMonBusy) {
+        return;
+    }
+    m_battMonBusy = true;
+    m_battMonError.clear();
+    Q_EMIT battMonChanged();
+
+    auto *proc = new QProcess(this);
+    connect(proc, &QProcess::finished, this, [this, proc](int exitCode, QProcess::ExitStatus exitStatus) {
+        const QByteArray out = proc->readAllStandardOutput();
+        const QString err = QString::fromUtf8(proc->readAllStandardError()).trimmed();
+        proc->deleteLater();
+        m_battMonBusy = false;
+
+        if (exitStatus != QProcess::NormalExit || exitCode != 0) {
+            m_battMonError = err.isEmpty() ? QStringLiteral("y700-battmon exited with code %1").arg(exitCode) : err;
+            Q_EMIT battMonChanged();
+            return;
+        }
+        QJsonParseError pe;
+        const QJsonDocument doc = QJsonDocument::fromJson(out, &pe);
+        if (pe.error != QJsonParseError::NoError || !doc.isObject()) {
+            m_battMonError = QStringLiteral("Invalid JSON from y700-battmon: %1").arg(pe.errorString());
+            Q_EMIT battMonChanged();
+            return;
+        }
+        m_battMon = doc.object().toVariantMap();
+        Q_EMIT battMonChanged();
+    });
+    proc->start(QStringLiteral("/usr/local/bin/y700-battmon"),
+                {QStringLiteral("report"), QStringLiteral("--json")});
 }
 
 void KcmY700Tools::setBypass(bool enable)
@@ -2132,10 +2171,44 @@ void KcmY700Tools::refreshServices()
     const QString dlState = checkUnit(QStringLiteral("droidloom.service"), true);
     const QString dldState = checkUnit(QStringLiteral("droidloomd.service"), false);
     m_droidloomOn = (dlState == QLatin1String("active"));
+
+    {
+        QProcess pe;
+        pe.start(QStringLiteral("systemctl"),
+                 {QStringLiteral("--user"), QStringLiteral("is-enabled"), QStringLiteral("droidloom.service")});
+        m_droidloomStartOnBoot = pe.waitForFinished(1500) && pe.exitCode() == 0;
+    }
+
+    int idleMin = 30;
+    QString idleExtra;
+    {
+        QProcess pi;
+        pi.start(QStringLiteral("/usr/local/bin/y700-droidloom-idle"), {QStringLiteral("status")});
+        if (pi.waitForFinished(1500) && pi.exitCode() == 0) {
+            int remMin = 0;
+            for (const QString &line : QString::fromUtf8(pi.readAllStandardOutput()).split(QLatin1Char('\n'), Qt::SkipEmptyParts)) {
+                const int eq = line.indexOf(QLatin1Char('='));
+                if (eq <= 0) continue;
+                const QString k = line.left(eq).trimmed();
+                const QString v = line.mid(eq + 1).trimmed();
+                if (k == QLatin1String("timeout_min")) idleMin = v.toInt();
+                else if (k == QLatin1String("remaining_min")) remMin = v.toInt();
+            }
+            if (idleMin > 0) {
+                idleExtra = m_droidloomOn
+                    ? QStringLiteral(" · Auto-stop: %1 min (%2 min left)").arg(idleMin).arg(remMin)
+                    : QStringLiteral(" · Auto-stop: %1 min").arg(idleMin);
+            } else {
+                idleExtra = QStringLiteral(" · Auto-stop: Off");
+            }
+        }
+    }
+    m_droidloomIdleMin = idleMin;
+
     const bool proxyReady = QFile::exists(QStringLiteral("/usr/local/bin/waydroid")) &&
                             QFile::exists(QStringLiteral("/var/lib/waydroid/waydroid.cfg"));
-    m_droidloomStatusText = QStringLiteral("Session: %1 · Daemon: %2 · Waydroid Tile Proxy: %3")
-                                .arg(dlState, dldState, proxyReady ? QStringLiteral("Active") : QStringLiteral("Missing"));
+    m_droidloomStatusText = QStringLiteral("Session: %1 · Daemon: %2 · Waydroid Tile Proxy: %3%4")
+                                .arg(dlState, dldState, proxyReady ? QStringLiteral("Active") : QStringLiteral("Missing"), idleExtra);
 
     const auto hasModOrFs = [](const QString &name) -> bool {
         if (QFile::exists(QStringLiteral("/sys/module/") + name)) {
@@ -2227,6 +2300,120 @@ void KcmY700Tools::setDroidloom(bool enable)
                 {QStringLiteral("--user"),
                  enable ? QStringLiteral("start") : QStringLiteral("stop"),
                  QStringLiteral("droidloom.service")});
+}
+
+void KcmY700Tools::setDroidloomStartOnBoot(bool enable)
+{
+    m_servicesError.clear();
+    QProcess p;
+    p.start(QStringLiteral("systemctl"),
+            {QStringLiteral("--user"),
+             enable ? QStringLiteral("enable") : QStringLiteral("disable"),
+             QStringLiteral("droidloom.service")});
+    if (!p.waitForFinished(3000) || p.exitCode() != 0) {
+        m_servicesError = QString::fromUtf8(p.readAllStandardError()).trimmed();
+        Q_EMIT servicesErrorChanged();
+    }
+    refreshServices();
+}
+
+void KcmY700Tools::setDroidloomIdleMin(int minutes)
+{
+    m_servicesError.clear();
+    QProcess p;
+    p.start(QStringLiteral("/usr/local/bin/y700-droidloom-idle"),
+            {QStringLiteral("set"), QString::number(minutes)});
+    if (!p.waitForFinished(3000) || p.exitCode() != 0) {
+        m_servicesError = QString::fromUtf8(p.readAllStandardError()).trimmed();
+        Q_EMIT servicesErrorChanged();
+    }
+    refreshServices();
+}
+
+// --- Privacy Center (y700-privacy-kill + y700-privacy-watch) ---
+
+void KcmY700Tools::refreshPrivacy()
+{
+    m_privacyError.clear();
+
+    {
+        QProcess p;
+        p.start(QStringLiteral("/usr/local/bin/y700-privacy-kill"), {QStringLiteral("status")});
+        if (p.waitForFinished(2000) && p.exitCode() == 0) {
+            for (const QString &line : QString::fromUtf8(p.readAllStandardOutput()).split(QLatin1Char('\n'), Qt::SkipEmptyParts)) {
+                const int eq = line.indexOf(QLatin1Char('='));
+                if (eq <= 0) continue;
+                const QString k = line.left(eq).trimmed();
+                const QString v = line.mid(eq + 1).trimmed();
+                if (k == QLatin1String("mic")) m_privacyMicAllowed = (v != QLatin1String("blocked"));
+                else if (k == QLatin1String("camera")) m_privacyCamAllowed = (v != QLatin1String("blocked"));
+                else if (k == QLatin1String("location")) m_privacyLocAllowed = (v != QLatin1String("blocked"));
+            }
+        }
+    }
+
+    QVariantList activeList;
+    {
+        const QString runDir = qEnvironmentVariable("XDG_RUNTIME_DIR", QStringLiteral("/tmp"));
+        QFile f(runDir + QStringLiteral("/y700-privacy-active.json"));
+        if (f.open(QIODevice::ReadOnly)) {
+            const QJsonDocument doc = QJsonDocument::fromJson(f.readAll());
+            if (doc.isObject()) {
+                activeList = doc.object().value(QStringLiteral("active")).toArray().toVariantList();
+            }
+        }
+    }
+    m_privacyActive = activeList;
+
+    QVariantList histList;
+    {
+        const QString stateHome = qEnvironmentVariable(
+            "XDG_STATE_HOME", QDir::homePath() + QStringLiteral("/.local/state"));
+        QFile f(stateHome + QStringLiteral("/y700/privacy.jsonl"));
+        if (f.open(QIODevice::ReadOnly | QIODevice::Text)) {
+            const QStringList lines = QString::fromUtf8(f.readAll()).split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+            for (int i = lines.size() - 1; i >= 0 && histList.size() < 30; --i) {
+                const QJsonDocument doc = QJsonDocument::fromJson(lines.at(i).toUtf8());
+                if (doc.isObject()) {
+                    histList.append(doc.object().toVariantMap());
+                }
+            }
+        }
+    }
+    m_privacyHistory = histList;
+
+    Q_EMIT privacyChanged();
+}
+
+void KcmY700Tools::setPrivacySensor(const QString &sensor, bool allow)
+{
+    if (m_privacyBusy) {
+        return;
+    }
+    m_privacyBusy = true;
+    m_privacyError.clear();
+    Q_EMIT privacyChanged();
+
+    auto *proc = new QProcess(this);
+    proc->setProcessChannelMode(QProcess::MergedChannels);
+    connect(proc, &QProcess::finished, this, [this, proc](int exitCode, QProcess::ExitStatus) {
+        m_privacyBusy = false;
+        if (exitCode != 0) {
+            m_privacyError = QString::fromUtf8(proc->readAllStandardOutput()).trimmed();
+        }
+        proc->deleteLater();
+        refreshPrivacy();
+    });
+    proc->start(QStringLiteral("/usr/local/bin/y700-privacy-kill"),
+                {QStringLiteral("set"), sensor, allow ? QStringLiteral("allow") : QStringLiteral("block")});
+}
+
+void KcmY700Tools::clearPrivacyHistory()
+{
+    const QString stateHome = qEnvironmentVariable(
+        "XDG_STATE_HOME", QDir::homePath() + QStringLiteral("/.local/state"));
+    QFile::remove(stateHome + QStringLiteral("/y700/privacy.jsonl"));
+    refreshPrivacy();
 }
 
 void KcmY700Tools::restartDroidloom()

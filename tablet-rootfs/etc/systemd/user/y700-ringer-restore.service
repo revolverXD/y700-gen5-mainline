@@ -1,0 +1,11 @@
+[Unit]
+Description=Y700 Restore Saved Ringer Mode (Sound / Vibrate / Silent)
+PartOf=graphical-session.target
+After=graphical-session.target wireplumber.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/y700-ringer restore
+
+[Install]
+WantedBy=graphical-session.target

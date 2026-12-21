@@ -1,0 +1,11 @@
+{
+    "KPackageStructure": "KPackage/GenericQML",
+    "KPlugin": {
+        "Authors": [{ "Name": "Y700 Gen 5" }],
+        "Description": "Privacy kill switch for Camera access",
+        "Icon": "camera-web",
+        "Id": "org.y700.quicksetting.camblock",
+        "License": "GPL-2.0-or-later",
+        "Name": "Camera Access"
+    }
+}

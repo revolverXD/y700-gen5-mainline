@@ -1,0 +1,11 @@
+{
+    "KPackageStructure": "KPackage/GenericQML",
+    "KPlugin": {
+        "Authors": [{ "Name": "Y700 Gen 5" }],
+        "Description": "Sound quick setting with Android-style bottom-right Per-App Mixer & Output Switcher",
+        "Icon": "audio-volume-high",
+        "Id": "org.kde.plasma.quicksetting.audio",
+        "License": "GPL-2.0-or-later",
+        "Name": "Sound"
+    }
+}

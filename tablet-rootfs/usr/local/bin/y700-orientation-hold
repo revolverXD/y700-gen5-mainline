@@ -1,0 +1,162 @@
+#!/usr/bin/env python3
+"""Y700 Gen 5 wake-orientation keeper (y700-orientation-hold).
+
+KWin with autoRotation=Always keeps "transform": "Normal" in
+kwinoutputconfig.json, so waking from DPMS/s2idle can briefly or persistently
+fall back to portrait (Normal) before iio-sensor-proxy settles (or while flat).
+
+This lightweight user service remembers the last active DSI-1 rotation while the
+screen is on, immediately restores it when the display wakes (bl_power != 0 -> 0),
+and preserves autoRotatePolicy=always so iio-sensor-proxy can still rotate the
+screen afterwards if the tablet's physical orientation changed.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+BL_POWER = Path("/sys/class/backlight/aw99706-backlight/bl_power")
+STATE_FILE = Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}") / "y700-last-rotation"
+ROT_MAP = {
+    "1": "normal",
+    "2": "left",
+    "4": "inverted",
+    "8": "right",
+}
+
+
+def read_bl_power() -> int:
+    try:
+        return int(BL_POWER.read_text(encoding="utf-8").strip())
+    except (OSError, ValueError):
+        return 0
+
+
+def kscreen_env() -> dict[str, str]:
+    env = os.environ.copy()
+    env.setdefault("QT_QPA_PLATFORM", "wayland")
+    if "WAYLAND_DISPLAY" not in env:
+        run_dir = Path(env.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}"))
+        for sock in sorted(run_dir.glob("wayland-*")):
+            if not sock.name.endswith(".lock"):
+                env["WAYLAND_DISPLAY"] = sock.name
+                break
+    return env
+
+
+def get_dsi1_rotation() -> str | None:
+    try:
+        p = subprocess.run(
+            ["/usr/bin/kscreen-doctor", "-o"],
+            capture_output=True,
+            text=True,
+            env=kscreen_env(),
+            timeout=3,
+            check=False,
+        )
+        if p.returncode != 0:
+            return None
+        in_dsi1 = False
+        for raw in p.stdout.splitlines():
+            line = re.sub(r"\x1b\[[0-9;]*m", "", raw)
+            if line.startswith("Output:"):
+                in_dsi1 = "DSI-1" in line
+                continue
+            if in_dsi1:
+                m = re.search(r"Rotation:\s*(\d+)", line)
+                if m:
+                    return ROT_MAP.get(m.group(1))
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return None
+
+
+def apply_dsi1_rotation(rot: str) -> None:
+    if rot not in ("normal", "left", "inverted", "right"):
+        return
+    try:
+        subprocess.run(
+            [
+                "/usr/bin/kscreen-doctor",
+                f"output.DSI-1.rotation.{rot}",
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            env=kscreen_env(),
+            timeout=4,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
+def save_rot(rot: str) -> None:
+    try:
+        STATE_FILE.write_text(rot + "\n", encoding="utf-8")
+    except OSError:
+        pass
+
+
+def load_rot() -> str | None:
+    try:
+        val = STATE_FILE.read_text(encoding="utf-8").strip()
+        return val if val in ("normal", "left", "inverted", "right") else None
+    except OSError:
+        return None
+
+
+def main() -> int:
+    stop = False
+
+    def on_stop(_sig, _frame) -> None:
+        nonlocal stop
+        stop = True
+
+    signal.signal(signal.SIGTERM, on_stop)
+    signal.signal(signal.SIGINT, on_stop)
+
+    last_rot = get_dsi1_rotation() or load_rot()
+    if last_rot:
+        save_rot(last_rot)
+    prev_bl = read_bl_power()
+    last_sample = time.monotonic()
+
+    while not stop:
+        bl = read_bl_power()
+        now = time.monotonic()
+
+        # Screen just woke up (non-0 -> 0): restore saved rotation immediately,
+        # then re-check once after 0.6s in case KWin re-applied its default.
+        if prev_bl != 0 and bl == 0:
+            target = last_rot or load_rot()
+            if target:
+                cur = get_dsi1_rotation()
+                if cur != target:
+                    apply_dsi1_rotation(target)
+                time.sleep(0.6)
+                if not stop and read_bl_power() == 0:
+                    cur2 = get_dsi1_rotation()
+                    if cur2 != target:
+                        apply_dsi1_rotation(target)
+            last_sample = time.monotonic()
+        elif bl == 0 and (now - last_sample) >= 3.0:
+            rot = get_dsi1_rotation()
+            if rot and rot != last_rot:
+                last_rot = rot
+                save_rot(rot)
+            last_sample = now
+
+        prev_bl = bl
+        time.sleep(0.35 if bl != 0 else 0.5)
+
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

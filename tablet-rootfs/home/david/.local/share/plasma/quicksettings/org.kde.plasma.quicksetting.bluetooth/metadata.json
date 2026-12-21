@@ -1,0 +1,11 @@
+{
+    "KPackageStructure": "KPackage/GenericQML",
+    "KPlugin": {
+        "Authors": [{ "Name": "Y700 Gen 5" }],
+        "Description": "Bluetooth quick setting with Android-style bottom-right device picker hotspot",
+        "Icon": "network-bluetooth",
+        "Id": "org.kde.plasma.quicksetting.bluetooth",
+        "License": "GPL-2.0-or-later",
+        "Name": "Bluetooth"
+    }
+}

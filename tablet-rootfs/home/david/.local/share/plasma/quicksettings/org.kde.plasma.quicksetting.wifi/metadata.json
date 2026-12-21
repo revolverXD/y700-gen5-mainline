@@ -1,0 +1,11 @@
+{
+    "KPackageStructure": "KPackage/GenericQML",
+    "KPlugin": {
+        "Authors": [{ "Name": "Y700 Gen 5" }],
+        "Description": "Wi-Fi quick setting with Android-style bottom-right network picker hotspot",
+        "Icon": "network-wireless",
+        "Id": "org.kde.plasma.quicksetting.wifi",
+        "License": "GPL-2.0-or-later",
+        "Name": "Wi-Fi"
+    }
+}
