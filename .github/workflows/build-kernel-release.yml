@@ -269,7 +269,9 @@ jobs:
 
           # Build gen_init_cpio and assemble firmware-free initramfs (no -f, no -u)
           mkdir -p out/usr
-          gcc -O2 -o out/usr/gen_init_cpio linux-src/usr/gen_init_cpio.c
+          GIC_SRC=linux-src/scripts/gen_init_cpio.c
+          [ -f "$GIC_SRC" ] || GIC_SRC=linux-src/usr/gen_init_cpio.c
+          gcc -O2 -o out/usr/gen_init_cpio "$GIC_SRC"
           REGDB_DIR=/lib/firmware
           [ -f "$REGDB_DIR/regulatory.db" ] || REGDB_DIR=/usr/lib/firmware
           bash tb323fu-linux/kernel/initramfs/build.sh \
